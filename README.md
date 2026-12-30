@@ -1,19 +1,38 @@
-## About This Fork
+# About This Fork
 
 The goal of this fork is simple: to add features and tweaks that I personally find interesting while staying as close to the original Gearslip project as possible. I have no intention of reinventing the wheel or changing the underlying foundation unless absolutely necessary. Wherever possible, existing functionality will be preserved, even if its behaviour is adjusted to better suit my preferences.
 
 The changes in this fork may be my own ideas, or features suggested by others that I've come across and liked enough to experiment with. Not every idea originates with me, and I'll do my best to give credit where it's due.
 
-I'm not a software developer, and this is my first time using GitHub. I can't promise that this fork will be actively maintained. That said, as long as I'm using Gearslip, I'll do my best to share the personal tweaks and improvements I make so others can try them too.
+I'm not a professional software developer, and this is my first time managing a project on GitHub. I also can't promise that this fork will be actively maintained. That said, as long as I'm using Gearslip, I'll do my best to share the personal tweaks and improvements I make so others can try them too.
 
-### AI Disclosure
+## AI Disclosure
 
 AI is used to help write the code behind these changes. My usual approach is to explain what I'd like to accomplish and have AI work out the implementation. If it gets stuck, takes an approach I don't like, or I think there's a better way to handle something, I'll step in and guide or modify the code myself. AI does much of the coding, but the ideas, decisions, testing, and direction come from me.
 
+## Screenshots
 
+### Headunit Style
+<img width="3120" height="1440" alt="11453" src="https://github.com/user-attachments/assets/362756b8-6857-44fc-97dc-ef51f13dc84f" />
+
+### Car Menu Style
+<img width="3120" height="1067" alt="11452" src="https://github.com/user-attachments/assets/eca17da0-b7c2-47f6-94b2-efdd830679a5" />
+
+### Show All Apps/Arcticons Toggles (GS App)
+<img width="1256" height="4100" alt="11451" src="https://github.com/user-attachments/assets/731866b0-0738-497d-805f-9e820a62bf27" />
+
+### Show All Apps Toggle (On Head Unit)
+<img width="3120" height="1440" alt="11455" src="https://github.com/user-attachments/assets/f4870e6a-7c11-4541-a8e8-962add8e4291" />
+
+
+### Shizuku Not Running Warning
+<img width="2422" height="672" alt="11450" src="https://github.com/user-attachments/assets/b2ccdd18-1b3a-4a6a-b0af-ded68eceeca8" />
+
+----------------------------------------
+# Gearslip Introduction 
 <img src="docs/icon/gearslip-icon.png" alt="Gearslip icon" width="96" height="96">
 
-# Gearslip
+## Gearslip
 
 Gearslip is an Android app that puts your phone's maps, music, calls, and messages on your
 car's screen, in place of Android Auto. An Android Auto alternative built for everyone.
