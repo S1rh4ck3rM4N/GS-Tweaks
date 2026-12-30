@@ -34,7 +34,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,7 +42,7 @@ import app.seb3thehacker.gearslip.BuildConfig
 import app.seb3thehacker.gearslip.CertProvider
 import app.seb3thehacker.gearslip.stats.UsageStats
 
-private enum class Screen { HOME, LOGS, CAR_PREVIEW, CERT_SETUP, SETUP_GUIDE, USAGE_NOTES, HELP, RECOMMENDED_APPS, CAR_GROUP, SAVED_PLACES }
+private enum class Screen { HOME, LOGS, CAR_PREVIEW, CERT_SETUP, SETUP_GUIDE, USAGE_NOTES, HELP, CAR_GROUP, SAVED_PLACES }
 
 /** Three screens and a back stack of depth one: no navigation library needed. */
 @Composable
@@ -64,13 +63,12 @@ fun GearslipApp(onDisconnect: () -> Unit, onRequestCallScreening: () -> Unit) {
         }
     }
     var screen by rememberSaveable { mutableStateOf(start) }
-    // What's new and Connection help open from Home and from Settings; back returns to whichever.
+    // Recommended apps and Connection help open from Home and from Settings; back returns to whichever.
     var backTo by rememberSaveable { mutableStateOf(Screen.HOME) }
     // Which of the car's setting groups Home opened.
     var carGroup by rememberSaveable { mutableStateOf(CarGroup.SCREEN) }
     BackHandler(enabled = screen != Screen.HOME) {
         screen = when (screen) {
-            Screen.RECOMMENDED_APPS -> Screen.CAR_GROUP
             // The same place their own back arrows go: Home or Settings, whichever opened them.
             Screen.HELP, Screen.LOGS, Screen.CAR_PREVIEW -> backTo
             Screen.CERT_SETUP -> if (AppSettings.hasSeenPermissionsSetup(context)) Screen.HOME else Screen.SETUP_GUIDE
@@ -102,7 +100,7 @@ fun GearslipApp(onDisconnect: () -> Unit, onRequestCallScreening: () -> Unit) {
     }
 
     // On a debug build, Home's yellow header runs up behind the status bar, whose icons then go dark.
-    val debugHeader = BuildConfig.DEBUG && screen == Screen.HOME
+    val debugHeader = BuildConfig.DEV_BUILD && screen == Screen.HOME
     val view = LocalView.current
     val darkTheme = gearslipDark()
     SideEffect {
@@ -111,58 +109,62 @@ fun GearslipApp(onDisconnect: () -> Unit, onRequestCallScreening: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
+        // The theme's background, not transparent: the activity handles light/dark switches itself,
+        // so the window behind keeps the colour it started with. After a switch to dark, that
+        // showed here as a light strip under white status bar icons.
         Spacer(
             Modifier
                 .fillMaxWidth()
                 .windowInsetsTopHeight(WindowInsets.statusBars)
-                .background(if (debugHeader) DebugYellow else Color.Transparent),
+                .background(if (debugHeader) DebugYellow else MaterialTheme.colorScheme.background),
         )
 
         Column(Modifier.weight(1f).consumeWindowInsets(WindowInsets.statusBars)) {
-            when (screen) {
-                Screen.HOME -> HomeScreen(
-                    onOpenHelp = { backTo = Screen.HOME; screen = Screen.HELP },
-                    onOpenUsageNotes = { carGroup = CarGroup.USAGE; screen = Screen.CAR_GROUP },
-                    onOpenCarPreview = { backTo = Screen.HOME; screen = Screen.CAR_PREVIEW },
-                    onOpenLogs = { backTo = Screen.HOME; screen = Screen.LOGS },
-                    onDisconnect = onDisconnect,
-                    onOpenCarGroup = {
-                        if (it == CarGroup.PLACES) {
-                            screen = Screen.SAVED_PLACES
-                        } else {
-                            carGroup = it; screen = Screen.CAR_GROUP
-                        }
-                    },
-                )
-                Screen.CAR_GROUP -> CarGroupScreen(
-                    carGroup,
-                    onBack = { screen = Screen.HOME },
-                    onOpenRecommendedApps = { screen = Screen.RECOMMENDED_APPS },
-                    onReplayTutorial = { screen = Screen.SETUP_GUIDE },
-                )
-                Screen.LOGS -> LogsScreen(onBack = { screen = backTo })
-                Screen.RECOMMENDED_APPS -> RecommendedAppsScreen(onBack = { screen = Screen.CAR_GROUP })
-                Screen.SAVED_PLACES -> SavedPlacesScreen(onBack = { screen = Screen.HOME })
-                Screen.CAR_PREVIEW -> CarPreviewScreen(onBack = { screen = backTo })
-                Screen.HELP -> HelpScreen(
-                    onBack = { screen = backTo },
-                    onRequestCallScreening = onRequestCallScreening,
-                )
-                Screen.CERT_SETUP -> CertSetupScreen(
-                    onDone = {
-                        screen = if (AppSettings.hasSeenPermissionsSetup(context)) Screen.HOME else Screen.SETUP_GUIDE
-                    },
-                )
-                Screen.SETUP_GUIDE -> SetupChecklistScreen(
-                    onOpenCertSetup = { screen = Screen.CERT_SETUP },
-                    onRequestCallScreening = onRequestCallScreening,
-                    onDone = { screen = Screen.HOME },
-                )
-                Screen.USAGE_NOTES -> SetupGuideScreen(
-                    onRequestCallScreening = onRequestCallScreening,
-                    onDone = { screen = Screen.HOME },
-                    onlyUsageNotes = true,
-                )
+            androidx.compose.runtime.CompositionLocalProvider(LocalOpenCertSetup provides { screen = Screen.CERT_SETUP }) {
+                when (screen) {
+                    Screen.HOME -> HomeScreen(
+                        onOpenHelp = { backTo = Screen.HOME; screen = Screen.HELP },
+                        onOpenUsageNotes = { carGroup = CarGroup.USAGE; screen = Screen.CAR_GROUP },
+                        onOpenCarPreview = { backTo = Screen.HOME; screen = Screen.CAR_PREVIEW },
+                        onOpenLogs = { backTo = Screen.HOME; screen = Screen.LOGS },
+                        onDisconnect = onDisconnect,
+                        onReplaySetup = { screen = Screen.SETUP_GUIDE },
+                        onOpenCarGroup = {
+                            if (it == CarGroup.PLACES) {
+                                screen = Screen.SAVED_PLACES
+                            } else {
+                                carGroup = it; screen = Screen.CAR_GROUP
+                            }
+                        },
+                    )
+                    Screen.CAR_GROUP -> CarGroupScreen(
+                        carGroup,
+                        onBack = { screen = Screen.HOME },
+                        onReplayTutorial = { screen = Screen.SETUP_GUIDE },
+                    )
+                    Screen.LOGS -> LogsScreen(onBack = { screen = backTo })
+                    Screen.SAVED_PLACES -> SavedPlacesScreen(onBack = { screen = Screen.HOME })
+                    Screen.CAR_PREVIEW -> CarPreviewScreen(onBack = { screen = backTo })
+                    Screen.HELP -> HelpScreen(
+                        onBack = { screen = backTo },
+                        onRequestCallScreening = onRequestCallScreening,
+                    )
+                    Screen.CERT_SETUP -> CertSetupScreen(
+                        onDone = {
+                            screen = if (AppSettings.hasSeenPermissionsSetup(context)) Screen.HOME else Screen.SETUP_GUIDE
+                        },
+                    )
+                    Screen.SETUP_GUIDE -> SetupChecklistScreen(
+                        onOpenCertSetup = { screen = Screen.CERT_SETUP },
+                        onRequestCallScreening = onRequestCallScreening,
+                        onDone = { screen = Screen.HOME },
+                    )
+                    Screen.USAGE_NOTES -> SetupGuideScreen(
+                        onRequestCallScreening = onRequestCallScreening,
+                        onDone = { screen = Screen.HOME },
+                        onlyUsageNotes = true,
+                    )
+                }
             }
         }
         // A car keyboard is open: offer the phone's own, for a passenger. In the car preview it is

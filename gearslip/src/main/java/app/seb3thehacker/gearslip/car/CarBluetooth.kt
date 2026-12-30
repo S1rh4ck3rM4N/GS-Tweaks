@@ -55,6 +55,8 @@ object CarBluetooth {
 
     private val log = GearslipLog.tagged("bluetooth")
     private val main = Handler(Looper.getMainLooper())
+    /** Tags the timers one pairing sets, so a session's end clears them before the next one pairs. */
+    private val pairTimers = Any()
     private var appContext: Context? = null
 
     /** This session's car: its channel, how to open and write to it, and who hears its answers. */
@@ -82,7 +84,13 @@ object CarBluetooth {
     fun init(context: Context) {
         appContext = context.applicationContext
         _addressWanted.value = AppSettings.getString(context, KEY_ADDRESS_ASK, "").ifEmpty { null }
+        _addressKnown.value = typedAddress(context) != null
     }
+
+    private val _addressKnown = MutableStateFlow(false)
+
+    /** Whether Gearslip has the phone's own address, for screens that ask for it. */
+    val addressKnown: StateFlow<Boolean> = _addressKnown
 
     private val _addressWanted = MutableStateFlow<String?>(null)
 
@@ -114,6 +122,7 @@ object CarBluetooth {
         val context = appContext ?: return
         val asked = AppSettings.getString(context, KEY_ADDRESS_ASKED, "").split(",").filter { it.isNotEmpty() }
         if (hash(carAddress) in asked) return
+        if (PhoneAddress.fillIfNeeded(context, carNeedsIt = true)) return
         AppSettings.putString(context, KEY_ADDRESS_ASKED, (asked + hash(carAddress)).distinct().joinToString(","))
         val name = runCatching { device.alias ?: device.name }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: context.getString(R.string.bt_address_your_car)
@@ -237,6 +246,7 @@ object CarBluetooth {
         car = null
         pairing = false
         announcing = false
+        main.removeCallbacksAndMessages(pairTimers)
         main.post {
             stopWatching()
             _prompt.value = Prompt.NONE
@@ -247,16 +257,17 @@ object CarBluetooth {
     fun pair() {
         val c = car ?: return
         val device = device() ?: return
+        main.removeCallbacksAndMessages(pairTimers)
         pairing = true
         _prompt.value = Prompt.PAIRING
         watchBonding(device)
         c.open()
         log.i("-> ChannelOpenRequest on channel ${c.service.serviceId}")
         // If the car never answers on its channel, pair from the phone anyway.
-        main.postDelayed({ startBond("the car didn't answer the pairing request") }, CAR_REPLY_WAIT_MS)
+        main.postDelayed({ startBond("the car didn't answer the pairing request") }, pairTimers, CAR_REPLY_WAIT_MS)
         main.postDelayed({
             if (pairing) finish(R.string.bt_pair_unfinished)
-        }, GIVE_UP_MS)
+        }, pairTimers, GIVE_UP_MS)
     }
 
     /** The driver tapped Not now: this car isn't asked about again. */
@@ -303,7 +314,7 @@ object CarBluetooth {
                 c.answered()
                 if (!pairing) return
                 // Some cars start pairing themselves once they answer; give them a moment first.
-                main.postDelayed({ startBond("the car answered") }, CAR_BOND_WAIT_MS)
+                main.postDelayed({ startBond("the car answered") }, pairTimers, CAR_BOND_WAIT_MS)
             }
             // Carries the pairing code. Android shows it to the driver, so it stays out of the log.
             MSG_AUTHENTICATION_DATA -> log.i("<- AuthenticationData (${body.size} bytes)")
@@ -405,6 +416,7 @@ object CarBluetooth {
         val tidy = address.trim().uppercase().replace('-', ':')
         if (tidy.isNotEmpty() && !BluetoothAdapter.checkBluetoothAddress(tidy)) return false
         AppSettings.putString(context, KEY_PHONE_ADDRESS, tidy)
+        _addressKnown.value = tidy.isNotEmpty()
         if (tidy.isNotEmpty()) addressAsked(context)
         return true
     }

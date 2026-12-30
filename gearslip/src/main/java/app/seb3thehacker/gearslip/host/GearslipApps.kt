@@ -15,7 +15,6 @@ import app.seb3thehacker.gearslip.api.IGearslipHost
 import app.seb3thehacker.gearslip.api.IScreenCallback
 import app.seb3thehacker.gearslip.car.CarEnvironment
 import app.seb3thehacker.gearslip.car.CarServices
-import app.seb3thehacker.gearslip.notify.CarMotion
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,7 +41,9 @@ object GearslipAppCatalog {
     fun installed(context: Context): List<GearslipAppInfo> {
         val pm = context.packageManager
         val found = runCatching {
-            pm.queryIntentServices(Intent(ACTION), PackageManager.ResolveInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
+            // The flags-object overload is API 33; the int one still works and is all 12 has.
+            @Suppress("DEPRECATION")
+            pm.queryIntentServices(Intent(ACTION), PackageManager.GET_META_DATA)
         }.getOrDefault(emptyList())
         return found.mapNotNull { info ->
             val service = info.serviceInfo ?: return@mapNotNull null
@@ -271,7 +272,7 @@ class GearslipAppSession(context: Context, val component: ComponentName) {
             return JSONObject()
                 .put("protocol", GearslipScreen.PROTOCOL)
                 .put("darkOutside", CarEnvironment.darkOutside.value)
-                .put("moving", CarMotion.moving)
+                .put("moving", app.seb3thehacker.gearslip.car.DrivingState.moving)
                 .put("frameWidth", frame.width)
                 .put("frameHeight", frame.height)
                 .put("densityDpi", frame.densityDpi)

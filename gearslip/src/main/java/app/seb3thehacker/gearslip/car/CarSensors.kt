@@ -1,5 +1,6 @@
 package app.seb3thehacker.gearslip.car
 
+import app.seb3thehacker.gearslip.GearslipLog
 import app.seb3thehacker.gearslip.Protobuf
 import app.seb3thehacker.gearslip.Wire
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +17,8 @@ object CarSensors {
     /** Seeds one row per sensor type the head unit advertised, so the screen shows what's on
      * offer even before the first event for it arrives. */
     fun onDiscovered(types: List<Int>) {
+        // Log advertised sensor types only. Sensor payloads can contain precise location/vehicle data.
+        GearslipLog.i("sensor service discovered: ${types.size} types [${types.sorted().joinToString()}]", "SENSORS")
         readingsFlow.value = types.map { id ->
             Reading(id, SensorType.name(id), "(waiting for data)", 0L)
         }
@@ -39,6 +42,13 @@ object CarSensors {
         }
         val existing = readingsFlow.value.associateBy { it.typeId }
         readingsFlow.value = (existing + updated).values.sortedBy { it.typeId }
+        // Keep the log useful without exposing values (notably GPS coordinates, speed, or VIN-like data).
+        GearslipLog.i(
+            "sensor batch: ${updated.size} types; " + updated.entries.sortedBy { it.key }.joinToString { (id, reading) ->
+                "${reading.typeName} (${byType[id]?.size ?: 0} fields)"
+            },
+            "SENSORS",
+        )
     }
 
     fun clear() {

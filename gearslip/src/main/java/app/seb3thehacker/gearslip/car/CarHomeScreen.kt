@@ -29,6 +29,7 @@ import app.seb3thehacker.gearslip.R
 import app.seb3thehacker.gearslip.audio.CarAudio
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -193,6 +194,13 @@ private fun MapPane(status: CarAppConnection.Status, frame: CarEnvironment.Frame
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // Nothing can be installed from the car, so say where on the phone to look.
+                Text(
+                    stringResource(R.string.home_no_maps_phone),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             } else if (hasLast) {
                 // IDLE with a last app on record means the driver stopped it themselves - it will
                 // not come back on its own, so the screen must offer a way to bring it back rather
@@ -240,7 +248,7 @@ private fun DockedPlayer(now: NowPlaying, modifier: Modifier) {
 
     // The theme's surface, with a faint wash of the cover's colours behind the top of it. A solid
     // slab of album colour beside the map fought it for attention; this only hints at the song.
-    Surface(modifier = modifier.gsPanelShadow(CARD_SHAPE), shape = CARD_SHAPE, color = scheme.surfaceContainer) {
+    Surface(modifier = modifier.border(1.dp, Color.White, CARD_SHAPE).gsPanelShadow(CARD_SHAPE), shape = CARD_SHAPE, color = scheme.surfaceContainer) {
         AlbumGlow(art, Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().padding(12.dp)) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {

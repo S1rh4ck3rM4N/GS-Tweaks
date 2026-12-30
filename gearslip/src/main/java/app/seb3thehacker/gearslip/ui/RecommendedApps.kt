@@ -1,7 +1,10 @@
 package app.seb3thehacker.gearslip.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.res.stringResource
+import app.seb3thehacker.gearslip.BuildConfig
 import app.seb3thehacker.gearslip.R
 import android.content.Context
 import android.content.Intent
@@ -26,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,8 +59,8 @@ private class RecommendedApp(val name: String, val packageName: String, val url:
 
 private val recommended = listOf(
     R.string.recommended_maps to listOf(
-        RecommendedApp("Organic Maps", "app.organicmaps", "https://github.com/organicmaps/organicmaps", R.string.recommended_about_organic),
         RecommendedApp("Vela Maps", "app.vela", "https://github.com/PimpinPumpkin/Vela", R.string.recommended_about_vela),
+        RecommendedApp("Organic Maps", "app.organicmaps", "https://github.com/organicmaps/organicmaps", R.string.recommended_about_organic),
     ),
     R.string.recommended_music to listOf(
         RecommendedApp("ViVi Music", "com.vivi.vivimusic", "https://github.com/vivizzz007/vivi-music", R.string.recommended_about_ytm),
@@ -69,7 +74,14 @@ private val recommended = listOf(
     ),
 )
 
-/** Opened from Settings: the same list the setup guide ends with. */
+/** Our own apps that aren't out yet: only debug builds list them. */
+private val UNRELEASED = setOf(
+    "app.seb3thehacker.cheezer",
+    "app.seb3thehacker.cheezer.debug",
+    "app.seb3thehacker.gearslip.sample",
+)
+
+/** Opened from Settings, and from Home's card. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecommendedAppsScreen(onBack: () -> Unit) {
@@ -136,7 +148,9 @@ internal fun RecommendedAppsList(modifier: Modifier = Modifier) {
     var page by remember { mutableStateOf<PageApp?>(null) }
     val declared = remember {
         val listed = recommended.flatMap { (_, apps) -> apps.map { it.packageName } }.toSet()
-        WorksWith.installed(context).filter { it.packageName !in listed }
+        WorksWith.installed(context).filter {
+            it.packageName !in listed && (BuildConfig.DEV_BUILD || it.packageName !in UNRELEASED)
+        }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(20.dp)) {
         if (declared.isNotEmpty()) {
@@ -177,16 +191,7 @@ private fun AppRow(name: String, packageName: String, about: String?, onPage: ()
     val icon = remember(packageName) { installedIcon(context, packageName) }
     val declares = remember(packageName) { WorksWith.declares(context, packageName) }
     Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(onClick = onPage), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (icon != null) {
-                Image(icon.toBitmap(96, 96).asImageBitmap(), contentDescription = null, Modifier.fillMaxSize())
-            } else {
-                Text(name.take(1), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
+        AppCircle(name, icon, MaterialTheme.colorScheme.surfaceContainerHigh)
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             // Colours set outright: the setup guide draws this on its own background, with no
             // Surface to hand down a content colour, and unset text came out dark on dark.
@@ -205,7 +210,64 @@ private fun AppRow(name: String, packageName: String, about: String?, onPage: ()
                 }
             }
         }
-        if (onGitHub != null) OutlinedButton(onClick = onGitHub) { Text(stringResource(R.string.github)) }
+        if (onGitHub != null) {
+            // Every row's button reads "GitHub"; TalkBack hears which app it opens.
+            val description = stringResource(R.string.recommended_github_for, name)
+            OutlinedButton(onClick = onGitHub, modifier = Modifier.semantics { contentDescription = description }) {
+                Text(stringResource(R.string.github))
+            }
+        }
+    }
+}
+
+/** The app's own icon when it's installed, otherwise its first letter on [ground]. */
+@Composable
+private fun AppCircle(name: String, icon: Drawable?, ground: Color) {
+    Box(Modifier.size(44.dp).clip(CircleShape).background(ground), contentAlignment = Alignment.Center) {
+        if (icon != null) {
+            Image(icon.toBitmap(96, 96).asImageBitmap(), contentDescription = null, Modifier.fillMaxSize())
+        } else {
+            Text(name.take(1), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+/** Whether Home still points to the recommended apps: until the driver hides it. */
+private object AppsCard {
+    private const val PREFS = "recommended_apps"
+    private const val KEY_HIDDEN = "home_card_hidden"
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun hidden(context: Context) = prefs(context).getBoolean(KEY_HIDDEN, false)
+
+    fun hide(context: Context) = prefs(context).edit().putBoolean(KEY_HIDDEN, true).apply()
+}
+
+/** Home's pointer to the recommended apps, so setup doesn't need a page for them. */
+@Composable
+internal fun RecommendedAppsCard(onOpen: () -> Unit) {
+    val context = LocalContext.current
+    var shown by remember { mutableStateOf(!AppsCard.hidden(context)) }
+    if (!shown) return
+    Spacer(Modifier.height(16.dp))
+    SettingsCard {
+        Column(Modifier.clickable(onClick = onOpen)) {
+            SettingsRow(
+                stringResource(R.string.home_apps_title),
+                subtitle = stringResource(R.string.home_apps_sub),
+                icon = Icons.Filled.ThumbUp,
+                trailing = {
+                    TextButton(onClick = { AppsCard.hide(context); shown = false }) { Text(stringResource(R.string.home_intro_hide)) }
+                },
+            )
+            Row(Modifier.padding(start = 56.dp, end = 16.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (app in recommended.flatMap { it.second }.take(5)) {
+                    val icon = remember(app.packageName) { installedIcon(context, app.packageName) }
+                    AppCircle(app.name, icon, MaterialTheme.colorScheme.surfaceContainerHighest)
+                }
+            }
+        }
     }
 }
 

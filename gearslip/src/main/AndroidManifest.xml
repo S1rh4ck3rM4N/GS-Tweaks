@@ -41,6 +41,11 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- Wireless auto-connect: Android tells Gearslip when a car it manages connects. -->
     <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE" />
+    <!--
+        Lets WirelessKeepAlive start with Gearslip in the background, for a car it manages. Refused,
+        Android also refused the car's Wi-Fi a moment later (issues #58 and #187).
+    -->
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
     <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission
@@ -149,6 +154,8 @@
     </intent>
     <!-- Whether Shizuku is installed, so its setup button shows only for those who have it. -->
     <package android:name="moe.shizuku.privileged.api" />
+    <!-- Read the installed Arcticons icon pack's appfilter and drawable resources. -->
+    <package android:name="com.donnnno.arcticons" />
 </queries>
 
 <!--
@@ -314,6 +321,10 @@
         <!-- Dev builds' test message: its Reply and Mark as read actions land here. -->
         <receiver
             android:name=".notify.TestMessageReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".car.PassengerUnlockReceiver"
             android:exported="false" />
 
         <receiver

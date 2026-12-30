@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Delete
@@ -118,11 +119,11 @@ internal fun HomeAppSettings(onOpen: (CarGroup) -> Unit, modifier: Modifier = Mo
             }
             UpdateRow()
             LanguageRow()
-            listOf(
+            (listOf(
                 CarGroup.PERMISSIONS to Icons.Filled.Lock,
                 CarGroup.USAGE to Icons.Filled.Info,
                 CarGroup.ABOUT to Icons.Filled.Info,
-            ).forEach { (group, icon) ->
+            ) + if (BuildConfig.DEV_BUILD) listOf(CarGroup.DEBUG_INFO to Icons.Filled.Build) else emptyList()).forEach { (group, icon) ->
                 SettingsDivider()
                 SettingsRow(
                     stringResource(group.title),
@@ -341,11 +342,67 @@ internal fun AddressDialog(initial: String, onDismiss: () -> Unit, onSave: (Stri
     )
 }
 
+/** An alert shaped like a map app's question about a hazard, for trying the card. */
+private fun showTestAlert() {
+    fun button(title: String) = androidx.car.app.model.Action.Builder().setTitle(title).setOnClickListener {}.build()
+    app.seb3thehacker.gearslip.car.CarAlerts.show(
+        "test",
+        androidx.car.app.model.Alert.Builder(1, androidx.car.app.model.CarText.create("Hazard reported ahead"), 8_000)
+            .setSubtitle(androidx.car.app.model.CarText.create("Is it still there?"))
+            .addAction(button("Yes"))
+            .addAction(button("No"))
+            .build(),
+    )
+}
+
+/** Dated, bounded changelog shown from the separate Debug Info entry. */
+@Composable
+internal fun DebugInfoSection() {
+    data class Entry(val version: String, val date: String, val changes: List<String>)
+    val entries = listOf(
+        Entry("0.6.0.5", "2026-12-30", listOf(
+            "Added Arcticons support for phone-app icons on the car screen, including pinned apps and map/media shortcuts.",
+            "Apps without an Arcticons replacement keep their original icon.",
+            "Removed the white outline from the compact half-screen player.",
+        )),
+        Entry("0.6.0.4", "2026-12-29", listOf(
+            "Added a car-screen notification when Shizuku audio is selected but Shizuku isn't running.",
+        )),
+        Entry("0.6.0.3", "2026-12-29", listOf(
+            "Added a Show all toggle beside the Phone Apps heading on the car screen.",
+            "Made launcher app tiles transparent, removing their gray backgrounds and themed borders/shadows.",
+            "Fixed the Compose layout import so the car launcher compiles correctly.",
+        )),
+        Entry("0.6.0.2", "2026-12-29", listOf(
+            "Moved Show all phone apps into Apps settings, above the selected-app list.",
+            "Added a white border around the half-screen player.",
+            "Updated the top banner to show version 0.6.0.2.",
+        )),
+        Entry("0.6.0.1", "2026-12-29", listOf(
+            "Restored white outlines around the navigation chips.",
+            "Moved debug information into its own App menu entry.",
+            "Removed Recommended Apps from the Apps menu.",
+            "Added privacy-safe vehicle sensor event logging.",
+        )),
+    ).take(10)
+    SettingsSection("Changes") {
+        entries.forEachIndexed { index, entry ->
+            if (index > 0) SettingsDivider()
+            androidx.compose.foundation.layout.Column(Modifier.padding(vertical = 8.dp)) {
+                Text("${entry.version} · ${entry.date}", style = MaterialTheme.typography.titleSmall)
+                entry.changes.forEach { change ->
+                    Text("• $change", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+    }
+}
+
 /** Tools for testing a debug build; release builds never show this section. */
 @Composable
 internal fun DebugSection() {
     val context = LocalContext.current
-    SettingsSection("Debug build") {
+    SettingsSection("Debug tools") {
         SettingsRow(
             "Send a test message",
             // After a few seconds, so there's time to open the car preview and watch it arrive.
@@ -354,6 +411,15 @@ internal fun DebugSection() {
             },
             subtitle = "Posts a message notification in 5 seconds, time to open the car preview",
             icon = Icons.AutoMirrored.Filled.Send,
+        )
+        SettingsDivider()
+        SettingsRow(
+            "Show a test map alert",
+            Modifier.clickable {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ showTestAlert() }, 5_000)
+            },
+            subtitle = "Puts an app alert on the car preview in 5 seconds",
+            icon = Icons.Filled.Info,
         )
         SettingsDivider()
         SettingsRow(
@@ -366,10 +432,18 @@ internal fun DebugSection() {
             icon = Icons.Filled.Info,
         )
         SettingsDivider()
+        val pretend by app.seb3thehacker.gearslip.car.DrivingState.pretendMoving.collectAsState()
+        SettingsRow(
+            "Pretend the car is moving",
+            Modifier.toggleable(pretend, role = Role.Switch) { app.seb3thehacker.gearslip.car.DrivingState.setPretendMoving(it) },
+            subtitle = "Turns the driving lock on at a desk",
+            trailing = { Switch(checked = pretend, onCheckedChange = null) },
+        )
+        SettingsDivider()
         val badge by CarSettings.debugBadge.collectAsState()
         SettingsRow(
             "Debug badge on the car screen",
-            Modifier.clickable { CarSettings.setDebugBadge(!badge) },
+            Modifier.toggleable(badge, role = Role.Switch) { CarSettings.setDebugBadge(it) },
             subtitle = "Turn it off for screenshots",
             trailing = { Switch(checked = badge, onCheckedChange = null) },
         )
@@ -390,6 +464,7 @@ internal fun CertificateSection() {
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var downloading by remember { mutableStateOf(false) }
+    var generating by remember { mutableStateOf(false) }
     var detailsOpen by remember { mutableStateOf(false) }
     var linkDialog by remember { mutableStateOf<LinkRequest?>(null) }
     val savedLink = remember(refresh) { app.seb3thehacker.gearslip.CertFromLink.savedLink(context) }
@@ -442,7 +517,11 @@ internal fun CertificateSection() {
                         notice = context.getString(R.string.cert_downloaded)
                         refresh++
                     }.onFailure {
-                        notice = context.getString(R.string.cert_download_failed, it.message.toString())
+                        notice = if (it is app.seb3thehacker.gearslip.CertDownloader.Unreachable) {
+                            context.getString(R.string.cert_unreachable)
+                        } else {
+                            context.getString(R.string.cert_download_failed, it.message.toString())
+                        }
                     }
                 }
             },
@@ -451,9 +530,9 @@ internal fun CertificateSection() {
         )
         SettingsDivider()
         SettingsRow(
-            stringResource(R.string.cert_link),
+            stringResource(R.string.cert_link_add),
             Modifier.clickable { linkDialog = LinkRequest() },
-            subtitle = stringResource(R.string.cert_link_sub),
+            subtitle = stringResource(R.string.cert_link_add_sub),
             icon = Icons.Filled.Create,
         )
         savedLink?.let { (cert, key) ->
@@ -472,9 +551,30 @@ internal fun CertificateSection() {
             subtitle = stringResource(R.string.cert_import_sub),
             icon = Icons.Filled.Add,
         )
+        // Only with nothing loaded: a car would reject this one, so it never stands in for another.
+        if (s?.kind == CertProvider.Kind.SELF_SIGNED) {
+            SettingsDivider()
+            SettingsRow(
+                stringResource(if (generating) R.string.cert_generating else R.string.cert_generate),
+                Modifier.clickable(enabled = !generating) {
+                    generating = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.Default) { runCatching { CertProvider.generate(context) } }
+                        generating = false
+                        result.onSuccess {
+                            notice = context.getString(R.string.cert_generated)
+                            refresh++
+                        }.onFailure { notice = context.getString(R.string.cert_generate_failed, it.message.orEmpty()) }
+                    }
+                },
+                subtitle = stringResource(R.string.cert_generate_sub),
+                icon = Icons.Filled.Build,
+            )
+        }
         val removable = when (s?.kind) {
             CertProvider.Kind.IMPORTED -> stringResource(R.string.cert_remove_imported)
             CertProvider.Kind.DOWNLOADED -> stringResource(R.string.cert_remove_downloaded)
+            CertProvider.Kind.GENERATED -> stringResource(R.string.cert_remove_generated)
             else -> null
         }
         if (removable != null) {
@@ -482,8 +582,12 @@ internal fun CertificateSection() {
             SettingsRow(
                 removable,
                 Modifier.clickable {
-                    if (s?.kind == CertProvider.Kind.IMPORTED) CertProvider.removeImported(context) else CertProvider.removeDownloaded(context)
-                    notice = context.getString(if (s?.kind == CertProvider.Kind.IMPORTED) R.string.cert_removed_imported else R.string.cert_removed_downloaded)
+                    val removed = when (s?.kind) {
+                        CertProvider.Kind.IMPORTED -> { CertProvider.removeImported(context); R.string.cert_removed_imported }
+                        CertProvider.Kind.GENERATED -> { CertProvider.removeGenerated(context); R.string.cert_removed_generated }
+                        else -> { CertProvider.removeDownloaded(context); R.string.cert_removed_downloaded }
+                    }
+                    notice = context.getString(removed)
                     refresh++
                 },
                 icon = Icons.Filled.Delete,
@@ -523,14 +627,14 @@ internal fun CertificateSection() {
 }
 
 /** What the link dialog opens with: blank, or the saved link to fetch again straight away. */
-private class LinkRequest(val cert: String = "https://", val key: String? = null, val start: Boolean = false)
+internal class LinkRequest(val cert: String = "https://", val key: String? = null, val start: Boolean = false)
 
 /**
  * Fetches a certificate from a link (issue #15). It asks for more only when the file needs it:
  * the password of a .p12, or the link to a key that came separately.
  */
 @Composable
-private fun LinkDialog(request: LinkRequest, onDismiss: () -> Unit, onDone: () -> Unit) {
+internal fun LinkDialog(request: LinkRequest, onDismiss: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var cert by remember { mutableStateOf(request.cert) }

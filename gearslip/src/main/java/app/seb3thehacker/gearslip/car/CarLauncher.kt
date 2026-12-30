@@ -1,5 +1,12 @@
 package app.seb3thehacker.gearslip.car
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import app.seb3thehacker.gearslip.R
 import app.seb3thehacker.gearslip.car.theme.*
@@ -31,9 +38,11 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -101,17 +110,30 @@ internal class Entry(
     val messaging: MessagingApp? = null,
     /** An app that speaks the Gearslip app protocol rather than Android Auto's. */
     val gearslip: app.seb3thehacker.gearslip.host.GearslipAppInfo? = null,
+    /** A phone app, opened through Shizuku. */
+    val phoneApp: app.seb3thehacker.gearslip.mirror.PhoneApp? = null,
 ) {
     /** What a pin or a nav-bar shortcut remembers this entry as; null for nothing pinnable. */
     val componentId: String?
         get() = builtIn?.let { BUILT_IN_PREFIX + it.id }
             ?: messaging?.let { MESSAGING_PREFIX + it.packageName }
             ?: gearslip?.let { GEARSLIP_APP_PREFIX + it.component.flattenToString() }
+            ?: phoneApp?.let { NATIVE_APP_PREFIX + it.packageName }
             ?: (template?.component ?: media?.component)?.flattenToString()
 
     val packageName: String?
         get() = template?.component?.packageName ?: media?.component?.packageName ?: messaging?.packageName
-            ?: gearslip?.component?.packageName
+            ?: gearslip?.component?.packageName ?: phoneApp?.packageName
+}
+
+/** A phone app as an entry, for the pin menu and the nav bar; the launcher draws these itself. */
+internal fun phoneEntry(app: app.seb3thehacker.gearslip.mirror.PhoneApp) = Entry(app.label, app.icon, phoneApp = app)
+
+/** The phone app a pinned id names, if it is one and the phone's app list has it. */
+internal fun phoneEntryFor(id: String): Entry? {
+    if (!id.startsWith(NATIVE_APP_PREFIX)) return null
+    val pkg = id.substringAfter(':')
+    return app.seb3thehacker.gearslip.mirror.PhoneApps.cached()?.find { it.packageName == pkg }?.let { phoneEntry(it) }
 }
 
 /** A messaging app has no component of its own to open, so its pin carries the package instead. */
@@ -134,8 +156,11 @@ internal object LauncherCache {
     @Synchronized
     fun load(context: Context, force: Boolean = false): List<Entry> {
         if (!force) entries?.let { return it }
+        app.seb3thehacker.gearslip.mirror.IconPackManager.prepare(context)
         fun iconOf(pkg: String) = runCatching {
-            context.packageManager.getApplicationIcon(pkg).toBitmap(128, 128).asImageBitmap()
+            (app.seb3thehacker.gearslip.mirror.IconPackManager.loadIcon(context, pkg)
+                ?: context.packageManager.getApplicationIcon(pkg))
+                .toBitmap(128, 128).asImageBitmap()
         }.getOrNull()
 
         val carApps = CarAppCatalog.installed(context).associateBy { it.component.packageName }
@@ -270,7 +295,7 @@ internal fun launcherOrder(all: List<Entry>, showVehicleData: Boolean, custom: L
 
 /** An app by the id a pin or the running list knows it by, built-in or installed. */
 internal fun findEntry(id: String): Entry? =
-    BuiltInApps.everyEntry.find { it.componentId == id } ?: LauncherCache.entries?.find { it.componentId == id }
+    BuiltInApps.everyEntry.find { it.componentId == id } ?: LauncherCache.entries?.find { it.componentId == id } ?: phoneEntryFor(id)
 
 /** Rescans the car and media apps now, replacing the cached list; the launcher keeps showing the old one meanwhile. */
 fun warmLauncherApps(context: Context) { LauncherCache.load(context, force = true) }
@@ -294,6 +319,7 @@ internal fun launchEntry(entry: Entry, navigator: CarNavigator, frame: CarEnviro
     entry.media?.let { CarServices.openMedia(it); navigator.media() }
     entry.messaging?.let { navigator.messages(it.packageName, it.label) }
     entry.componentId?.takeIf { entry.gearslip != null }?.let { navigator.open(it) }
+    if (entry.phoneApp != null) entry.componentId?.let { navigator.open(it) }
 }
 
 /** The app launcher: every app as an icon grid, grouped Phone, Maps, Music, Messaging, Web, Screen sharing, Settings. */
@@ -323,10 +349,26 @@ fun CarLauncher() {
 
     val appOrder by CarSettings.appOrder.collectAsState()
     val hidden by CarSettings.hiddenApps.collectAsState()
-    val tiles = launcherOrder(all, showVehicleData, appOrder, hidden).map(::tileOf)
+    // Built once per change, not on every recomposition: the broken-app check reads signatures.
+    val tiles = remember(all, showVehicleData, appOrder, hidden, running, frame) {
+        launcherOrder(all, showVehicleData, appOrder, hidden).map(::tileOf)
+    }
     val shizukuReady = app.seb3thehacker.gearslip.shizuku.ShizukuSetup.state.collectAsState().value ==
         app.seb3thehacker.gearslip.shizuku.ShizukuSetup.State.READY
     val phoneApps = rememberPhoneApps(shizukuReady)
+    val showAllPhoneApps by CarSettings.showAllPhoneApps.collectAsState()
+    val pinnedPhoneIds by CarSettings.pinnedApps.collectAsState()
+    val selectedPhoneApps = remember(phoneApps, pinnedPhoneIds, showAllPhoneApps) {
+        if (showAllPhoneApps) phoneApps else phoneApps.filter { NATIVE_APP_PREFIX + it.packageName in pinnedPhoneIds }
+    }
+    // Each tile's colour comes from its icon. Read them all off the main thread now, so a tile
+    // scrolling into view finds its colour waiting instead of sampling its icon mid-scroll.
+    LaunchedEffect(all, phoneApps) {
+        withContext(Dispatchers.Default) {
+            all.forEach { AppBackdrop.of(it.icon) }
+            phoneApps.forEach { AppBackdrop.of(it.icon) }
+        }
+    }
 
     // With the knob, the first move on this screen lands on the app opened last rather than on
     // the first button anywhere on screen (issue #74). After that the knob moves as usual, out to
@@ -355,31 +397,152 @@ fun CarLauncher() {
         onDispose { if (CarKeys.knobTaker === taker) CarKeys.knobTaker = null }
     }
 
+    // The phone apps' first letters, and the grid position each starts at, for the letter bar.
+    val showLetters = shizukuReady && selectedPhoneApps.size >= LETTER_BAR_MIN
+    val letters = remember(selectedPhoneApps, tiles.size) {
+        val firstPhoneApp = tiles.size + 1 // after the tiles and the "Phone apps" heading
+        val out = LinkedHashMap<Char, Int>()
+        selectedPhoneApps.forEachIndexed { i, app -> out.getOrPut(letterOf(app.label)) { firstPhoneApp + i } }
+        out
+    }
+
+    // The letter under the driver's finger on the letter bar: its apps stay bright, the rest dim.
+    var railLetter by remember { mutableStateOf<Char?>(null) }
+
     Box(Modifier.fillMaxSize()) {
     AppsWallpaper()
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 108.dp),
         state = gridState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(20.dp),
+        contentPadding = PaddingValues(start = 20.dp, top = 20.dp, bottom = 20.dp, end = if (showLetters) LETTER_BAR_WIDTH + 8.dp else 20.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(tiles) { i, tile -> AppTile(tile, if (i == lastIndex) Modifier.focusRequester(lastFocus) else Modifier) }
-        if (shizukuReady && phoneApps.isNotEmpty()) {
+        itemsIndexed(tiles, key = { i, tile -> "tile:$i:${tile.id ?: tile.label}" }, contentType = { _, _ -> "tile" }) { i, tile ->
+            AppTile(tile, if (i == lastIndex) Modifier.focusRequester(lastFocus) else Modifier)
+        }
+        if (shizukuReady) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(
-                    stringResource(R.string.launcher_phone_apps),
-                    Modifier.padding(top = 12.dp, start = 4.dp),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp, start = 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.launcher_phone_apps),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Switch(
+                        checked = showAllPhoneApps,
+                        onCheckedChange = { CarSettings.setShowAllPhoneApps(it) },
+                    )
+                }
             }
-            items(phoneApps, key = { "native:" + it.packageName }) { app ->
-                AppTile(Tile(app.label, app.icon) { navigator.open(NATIVE_APP_PREFIX + app.packageName) })
+            items(selectedPhoneApps, key = { "native:" + it.packageName }, contentType = { "tile" }) { app ->
+                val id = NATIVE_APP_PREFIX + app.packageName
+                val dim = railLetter != null && letterOf(app.label) != railLetter
+                AppTile(
+                    Tile(app.label, app.icon, onLongClick = { navigator.showAppMenu(id) }, id = id) { navigator.open(id) },
+                    Modifier.graphicsLayer { alpha = if (dim) DIMMED_ALPHA else 1f },
+                )
             }
         }
     }
+    if (showLetters) {
+        LetterBar(
+            letters.keys.toList(),
+            Modifier.align(Alignment.CenterEnd).padding(vertical = 12.dp, horizontal = 4.dp),
+            onActive = { railLetter = it },
+        ) { letter -> letters[letter]?.let { scope.launch { gridState.scrollToItem(it) } } }
+    }
+    }
+}
+
+private const val LETTER_BAR_MIN = 20
+private const val DIMMED_ALPHA = 0.25f
+private val LETTER_BAR_WIDTH = 40.dp
+
+/** The letter an app files under in the letter bar: A to Z, or # for anything else. */
+private fun letterOf(label: String): Char {
+    val c = label.trim().firstOrNull()?.uppercaseChar() ?: return '#'
+    return if (c in 'A'..'Z') c else '#'
+}
+
+/**
+ * A strip of letters down the right edge: tap one to jump to the phone apps starting with it, or
+ * slide along it to run through them. The letter under the finger shows large beside the strip.
+ */
+@Composable
+private fun LetterBar(
+    letters: List<Char>,
+    modifier: Modifier = Modifier,
+    onActive: (Char?) -> Unit = {},
+    onPick: (Char) -> Unit,
+) {
+    var active by remember { mutableStateOf<Char?>(null) }
+    val report by rememberUpdatedState(onActive)
+    LaunchedEffect(active) { report(active) }
+    var height by remember { mutableIntStateOf(1) }
+    val pick by rememberUpdatedState(onPick)
+    val list by rememberUpdatedState(letters)
+    fun at(y: Float): Char? {
+        val l = list
+        if (l.isEmpty()) return null
+        return l[(y / height * l.size).toInt().coerceIn(0, l.lastIndex)]
+    }
+    fun choose(c: Char?) {
+        if (c != null && c != active) pick(c)
+        active = c
+    }
+    Box(modifier.fillMaxHeight()) {
+        Column(
+            Modifier
+                .fillMaxHeight()
+                .width(LETTER_BAR_WIDTH)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f), RoundedCornerShape(LETTER_BAR_WIDTH / 2))
+                .onSizeChanged { height = it.height.coerceAtLeast(1) }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        choose(at(down.position.y))
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            choose(at(change.position.y))
+                        }
+                        active = null
+                    }
+                }
+                .padding(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            letters.forEach { c ->
+                Text(
+                    c.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (c == active) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (c == active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        active?.let { c ->
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .offset(x = -(LETTER_BAR_WIDTH + 48.dp))
+                    .size(72.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(c.toString(), style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+        }
     }
 }
 
@@ -504,15 +667,15 @@ internal fun BrokenBadge(size: androidx.compose.ui.unit.Dp, modifier: Modifier =
 @Composable
 private fun AppTile(tile: Tile, modifier: Modifier = Modifier) {
     val shape = MaterialTheme.shapes.extraLarge
-    // The whole tile wears the colour its icon is drawn on; the label flips to black or white to stay readable.
-    val backdrop = rememberBackdrop(tile.icon)
-    val tileColors = if (backdrop != null) GsColors(backdrop, if (backdrop.luminance() > 0.5f) Color.Black else Color.White)
-    else GsColors(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+    // Keep the app icon and label, but let the black launcher background show through.
+    // A transparent container also prevents the themed rim, bevel, and shadow from being drawn.
+    val tileColors = GsColors(Color.Transparent, MaterialTheme.colorScheme.onSurface)
     // A long press opens the app's menu (pin, close) - the same gesture everywhere apps are
     // shown, here and on the nav bar. GsIconBox marks it in the theme's style.
     GsIconBox(
         onClick = tile.onClick,
         onLongClick = tile.onLongClick,
+        holdOpen = tile.id != null && LocalCarNavigator.current.appMenu == tile.id,
         modifier = modifier.height(120.dp),
         colors = tileColors,
         shape = shape,

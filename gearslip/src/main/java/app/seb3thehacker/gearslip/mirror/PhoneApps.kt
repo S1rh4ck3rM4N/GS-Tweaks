@@ -34,6 +34,8 @@ object PhoneApps {
 
     fun installed(context: Context): List<PhoneApp> {
         val manager = context.packageManager
+        // Load Arcticons' activity-to-drawable map once before resolving this app list.
+        IconPackManager.prepare(context)
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return manager.queryIntentActivities(intent, 0)
             .asSequence()
@@ -44,7 +46,14 @@ object PhoneApps {
                 PhoneApp(
                     packageName = it.activityInfo.packageName,
                     label = it.loadLabel(manager).toString(),
-                    icon = runCatching { it.loadIcon(manager).toImageBitmap() }.getOrNull(),
+                    icon = runCatching {
+                        val activity = it.activityInfo
+                        (IconPackManager.loadIcon(
+                            context,
+                            activity.packageName,
+                            activity.name,
+                        ) ?: it.loadIcon(manager)).toImageBitmap()
+                    }.getOrNull(),
                 )
             }
             .sortedBy { it.label.lowercase() }
@@ -82,7 +91,10 @@ object PhoneApps {
 
     private fun Drawable.toImageBitmap(): ImageBitmap {
         if (this is BitmapDrawable && bitmap != null) {
-            return bitmap.copy(Bitmap.Config.ARGB_8888, false).asImageBitmap()
+            // Some apps ship a 512 px icon for a 52 dp tile: scaled once here, not on every draw.
+            val src = bitmap
+            val scaled = if (src.width > ICON_PX || src.height > ICON_PX) Bitmap.createScaledBitmap(src, ICON_PX, ICON_PX, true) else src
+            return scaled.copy(Bitmap.Config.ARGB_8888, false).asImageBitmap()
         }
         val bitmap = Bitmap.createBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)

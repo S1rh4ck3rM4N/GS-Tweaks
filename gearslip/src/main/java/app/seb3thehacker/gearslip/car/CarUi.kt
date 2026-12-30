@@ -95,11 +95,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import app.seb3thehacker.gearslip.GearslipLog
+import app.seb3thehacker.gearslip.notify.CarNotification
 import app.seb3thehacker.gearslip.notify.CarNotifications
+import app.seb3thehacker.gearslip.shizuku.ShizukuSetup
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
@@ -161,6 +166,36 @@ fun CarUi() {
     LaunchedEffect(Unit) { if (CarSettings.pipesNow) app.seb3thehacker.gearslip.audio.CarAudio.request() }
     // A new version gets one card in the top right, a few seconds in and only while parked.
     LaunchedEffect(Unit) { app.seb3thehacker.gearslip.update.UpdateChecker.onCarConnected(appContext) }
+    // Warn on the car display whenever Shizuku audio is selected but its service isn't running.
+    // Watching all three settings/state flows also catches Shizuku stopping during a drive, or
+    // the driver selecting Shizuku audio after the car has already connected.
+    LaunchedEffect(Unit) {
+        ShizukuSetup.refresh()
+        combine(ShizukuSetup.state, CarSettings.pipeAudio, CarSettings.shizukuAudio) { state, pipe, shizuku ->
+            state == ShizukuSetup.State.STOPPED &&
+                CarSettings.audioRoute(pipe, shizuku) == CarSettings.AudioRoute.SHIZUKU
+        }.distinctUntilChanged().collect { unavailable ->
+            if (unavailable) {
+                CarNotifications.post(
+                    CarNotification(
+                        key = "gearslip-shizuku-audio",
+                        id = CarNotifications.nextId(),
+                        packageName = appContext.packageName,
+                        appLabel = "Gearslip",
+                        title = "Shizuku isn't running",
+                        text = "Start Shizuku on your phone to use Shizuku audio.",
+                        postedAt = System.currentTimeMillis(),
+                        icon = runCatching {
+                            appContext.packageManager.getApplicationIcon(appContext.packageName).toBitmap(96, 96)
+                        }.getOrNull(),
+                        reply = null,
+                    ),
+                    quiet = false,
+                )
+                GearslipLog.i("shizuku: showed car warning because Shizuku audio is selected but the service isn't running")
+            }
+        }
+    }
     // The map follows the light outside, whatever the app's own theme is set to.
     LaunchedEffect(darkOutside) { CarServices.nav.pushConfiguration() }
 
@@ -258,6 +293,8 @@ fun CarUi() {
                     )
                 }
                 val screen = navigator.current
+                // A passenger's unlock lasts only as long as the screen it was made on.
+                LaunchedEffect(screen) { DrivingLock.screenChanged(screen) }
                 val safetyWarningSeen by CarSettings.hasSeenSafetyWarning.collectAsState()
                 val keyboardVisible by CarKeyboardVisibility.state
                 // The bar always lies over the map and every other screen rather than taking a row
@@ -358,7 +395,7 @@ fun CarUi() {
                                         CarScreen.VehicleData -> VehicleDataScreen()
                                         is CarScreen.Notifications -> NotificationsScreen(shown.replyTo)
                                         is CarScreen.Messages -> MessagesScreen(shown.packageName)
-                                        is CarScreen.App -> CarApps.find(shown.id)?.content?.invoke()
+                                        is CarScreen.App -> DrivingLockedApp(shown.id) { CarApps.find(shown.id)?.content?.invoke() }
                                     }
                                 }
                             }
@@ -366,21 +403,22 @@ fun CarUi() {
                         // Under the popups and toasts: the side of the turn, for the corner of the eye.
                         TurnGlowOverlay()
                         CarToastOverlay(Modifier.align(Alignment.BottomCenter).padding(bottom = homeInset))
-                        CarAlertOverlay(Modifier.align(Alignment.TopCenter))
+                        // One column, so an alert and a message that arrive together stack.
+                        Column(Modifier.align(Alignment.TopEnd)) {
+                            CarAlertOverlay()
+                            // The dashboard is already listing them, so it needs no popup.
+                            NotificationPopup(showNew = screen !is CarScreen.Notifications && screen != CarScreen.Dashboard)
+                        }
                         CallPromptOverlay()
                         BluetoothPairOverlay()
                         PopupTimer()
-                        // The dashboard is already listing them, so it needs no popup.
-                        NotificationPopup(
-                            showNew = screen !is CarScreen.Notifications && screen != CarScreen.Dashboard,
-                            modifier = Modifier.align(Alignment.TopEnd),
-                        )
                         // Above the popup: a call is more urgent than any notification.
                         VoiceHelpOverlay(Modifier.align(Alignment.Center))
                         CallOverlay()
+                        PassengerPromptHost()
                         AssistantOverlay(Modifier.align(Alignment.BottomCenter).padding(bottom = homeInset))
                         val badge by CarSettings.debugBadge.collectAsState()
-                        if (app.seb3thehacker.gearslip.BuildConfig.DEBUG && badge) {
+                        if (app.seb3thehacker.gearslip.BuildConfig.DEV_BUILD && badge) {
                             // Bottom corner, not top: a screen's own header almost always puts
                             // something in the top-right (settings, search, a Liked Songs
                             // shortcut) and this badge used to sit right on top of it, hiding

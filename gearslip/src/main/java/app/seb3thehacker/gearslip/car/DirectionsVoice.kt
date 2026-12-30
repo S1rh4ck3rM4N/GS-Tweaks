@@ -219,7 +219,7 @@ object DirectionsVoice {
         logLanes(turn.step)
         // The side chime has its own switch, and plays whoever speaks the turn, or nobody.
         // Only for a route that's running, as the edge glow: a leftover routing card doesn't chime.
-        val routed = if (CarSettings.turnChime.value) NavTurn.current(routeOnly = true) else null
+        val routed = if (CarSettings.turnChime.value && CarSettings.experimentalFeaturesEnabled.value) NavTurn.current(routeOnly = true) else null
         if (routed != null && !routed.rerouting) {
             val side = turnSide(routed.step.maneuver?.type)
             val m = routed.distance?.let(NavTurn::toMeters)
@@ -242,6 +242,9 @@ object DirectionsVoice {
         val key = "${step.road.text()}|${step.maneuver?.type}|${step.maneuver?.roundaboutExitNumber}|${step.cue.text()}"
         if (key != turnKey) {
             turnKey = key
+            // Distances only, never road names: a log of a turn spoken with no distance (issue
+            // #185) shows whether the map app sent none, zero, or a real number.
+            GearslipLog.i("guidance: new turn type=${step.maneuver?.type} distance=${turn.distance?.let { "${it.displayDistance} unit ${it.displayUnit}" } ?: "none"} seconds=${turn.seconds ?: "none"} close=$close")
             if (step.maneuver?.type == Maneuver.TYPE_DEPART) {
                 stage = Stage.DONE
                 return

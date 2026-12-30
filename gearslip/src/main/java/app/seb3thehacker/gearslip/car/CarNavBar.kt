@@ -163,7 +163,7 @@ internal fun CarNavBar(navigator: CarNavigator) {
     val pinnedIds by CarSettings.pinnedApps.collectAsState()
     val entries = rememberAllEntries()
     val pinnedEntries = remember(entries, pinnedIds) {
-        pinnedIds.mapNotNull { id -> entries.find { it.componentId == id } }
+        pinnedIds.mapNotNull { id -> entries.find { it.componentId == id } ?: phoneEntryFor(id) }
     }
     val frame by CarEnvironment.frame.collectAsState()
     val running = rememberRunningApps()
@@ -193,7 +193,7 @@ internal fun CarNavBar(navigator: CarNavigator) {
                 // The map app lives on the Home button, so it never gets a second icon here.
                 val runningEntries = running.keys
                     .filter { it !in pinnedIds && running[it] != RunningSlot.NAV }
-                    .mapNotNull { id -> entries.find { it.componentId == id } }
+                    .mapNotNull { id -> entries.find { it.componentId == id } ?: phoneEntryFor(id) }
                 val shownPins = pinnedEntries.filter { running[it.componentId] != RunningSlot.NAV }
                 if (shownPins.isNotEmpty() || runningEntries.isNotEmpty()) NavDivider()
                 shownPins.forEach { entry -> NavEntryIcon(entry, running, navigator, frame) }
@@ -286,6 +286,7 @@ private fun NavHomeButton(navigator: CarNavigator, entries: List<Entry>, running
         else navColors(selected),
         latched = selected,
         onLongClick = navId?.let { id -> { navigator.showAppMenu(id) } },
+        holdOpen = navId != null && navigator.appMenu == navId,
     ) {
         val icon = navEntry?.icon
         if (icon != null) {
@@ -332,6 +333,7 @@ private fun NavEntryIcon(
             open = slot != null,
             showing = slot != null && slot.isShowing(navigator.current),
             onLongClick = { navigator.showAppMenu(id) },
+            holdOpen = navigator.appMenu == id,
         ) { openApp(entry, slot, navigator, frame) }
     }
 }
@@ -343,6 +345,7 @@ private fun NavAppIcon(
     open: Boolean,
     showing: Boolean,
     onLongClick: () -> Unit,
+    holdOpen: Boolean = false,
     onClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -351,7 +354,8 @@ private fun NavAppIcon(
     GsIconBox(
         onClick,
         Modifier.size(44.dp),
-        colors = if (backdrop != null) GsColors(
+        colors = if (entry.packageName == "com.qobuz.music") navColors(showing)
+        else if (backdrop != null) GsColors(
             if (showing) backdrop else backdrop.copy(alpha = 0.8f).compositeOver(scheme.surface),
             if (backdrop.luminance() > 0.5f) Color.Black else Color.White,
         )
@@ -359,6 +363,7 @@ private fun NavAppIcon(
         else GsColors(scheme.surfaceVariant, scheme.onSurfaceVariant),
         latched = showing,
         onLongClick = onLongClick,
+        holdOpen = holdOpen,
     ) {
         entry.icon?.let { Image(it, entry.label, Modifier.size(30.dp).clip(RoundedCornerShape(8.dp))) }
         entry.builtIn?.let { Icon(it.glyph, entry.shownLabel(), Modifier.size(26.dp)) }
@@ -387,11 +392,7 @@ private fun NavChip(selected: Boolean, onClick: () -> Unit, content: @Composable
 
 /** Every nav bar item is raised, so it reads as pressable; the current screen's takes the accent colour. */
 @Composable
-private fun navColors(selected: Boolean): GsColors {
-    val s = MaterialTheme.colorScheme
-    return if (selected) GsColors(s.secondaryContainer, s.onSecondaryContainer)
-    else GsColors(s.surfaceContainerHighest, s.onSurface)
-}
+private fun navColors(selected: Boolean): GsColors = GsColors(Color.Black, Color.White, Color.White)
 
 /**
  * Between Apps and whatever's actually open, not with the clock/battery group on the right - a
@@ -473,7 +474,7 @@ private fun NavTurnPill(turn: NextTurn, onClick: () -> Unit) {
     GsIconBox(
         onClick,
         Modifier.widthIn(max = 340.dp).height(44.dp),
-        colors = gsColors(GsTone.Primary),
+        colors = GsColors(Color.Black, Color.White, Color.White),
     ) {
         Row(
             Modifier.padding(NAV_ITEM_PADDING),
@@ -510,10 +511,10 @@ private fun NavCallPill(call: CallUiState.Active, modifier: Modifier = Modifier)
     }
     val scheme = MaterialTheme.colorScheme
     Surface(
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(44.dp).border(1.dp, Color.White, RoundedCornerShape(14.dp)),
         shape = RoundedCornerShape(14.dp),
-        color = scheme.secondaryContainer,
-        contentColor = scheme.onSecondaryContainer,
+        color = Color.Black,
+        contentColor = Color.White,
     ) {
         Row(
             Modifier.fillMaxHeight().padding(start = 12.dp, end = 4.dp),
@@ -598,16 +599,17 @@ private fun NavNowPlaying(navigator: CarNavigator, selected: Boolean, modifier: 
     val showTitle = keepTitle || announcing
 
     val scheme = MaterialTheme.colorScheme
-    val onPill = if (selected) scheme.onPrimaryContainer else scheme.onSecondaryContainer
+    val onPill = Color.White
     Surface(
         modifier = modifier
             .animateContentSize()
             // With the title up, all the room the bar has, so as much of it shows as can.
             .then(if (showTitle) Modifier.fillMaxWidth() else Modifier)
-            .height(44.dp),
+            .height(44.dp)
+            .border(1.dp, Color.White, RoundedCornerShape(14.dp)),
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) scheme.primaryContainer else scheme.secondaryContainer,
-        contentColor = onPill,
+        color = Color.Black,
+        contentColor = Color.White,
     ) {
         Box {
             Row(
@@ -692,14 +694,13 @@ private fun NavNowPlaying(navigator: CarNavigator, selected: Boolean, modifier: 
  */
 @Composable
 private fun DockedPill(navigator: CarNavigator, now: app.seb3thehacker.gearslip.media.NowPlaying, selected: Boolean, modifier: Modifier) {
-    val scheme = MaterialTheme.colorScheme
     val playerLeft by CarSettings.playerLeft.collectAsState()
     Box(modifier.fillMaxWidth(), contentAlignment = if (playerLeft) Alignment.CenterStart else Alignment.CenterEnd) {
         Surface(
-            modifier = Modifier.height(44.dp),
+            modifier = Modifier.height(44.dp).border(1.dp, Color.White, RoundedCornerShape(14.dp)),
             shape = RoundedCornerShape(14.dp),
-            color = if (selected) scheme.primaryContainer else scheme.secondaryContainer,
-            contentColor = if (selected) scheme.onPrimaryContainer else scheme.onSecondaryContainer,
+            color = Color.Black,
+            contentColor = Color.White,
         ) {
             PlayModeRow(
                 now, CarServices.media, size = 36.dp,

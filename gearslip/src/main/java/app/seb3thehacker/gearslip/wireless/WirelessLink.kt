@@ -26,6 +26,8 @@ import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.Socket
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Wireless Android Auto, phone side: the start-up that hands Gearslip a socket instead of a USB
@@ -89,8 +91,12 @@ object WirelessLink {
     /** Set by the activity: a start-up ended without reaching the car, so the cable can have a go. */
     @Volatile var onGaveUp: (() -> Unit)? = null
 
-    /** Set by the activity: whether the session on the socket still waits for the car's first message. */
-    @Volatile var sessionWaiting: (() -> Boolean)? = null
+    /**
+     * Set by the activity: whether the session on the socket can't carry the drive, because it
+     * still waits for the car's first message or has already ended. A box that starts over then
+     * needs a fresh connection.
+     */
+    @Volatile var sessionIdle: (() -> Boolean)? = null
 
     @Volatile private var rfcomm: BluetoothSocket? = null
     @Volatile private var listener: BluetoothServerSocket? = null
@@ -112,6 +118,10 @@ object WirelessLink {
     @Volatile private var handedOver = false
     /** A failure starting over can't fix, such as a VPN in the way. */
     @Volatile private var noRetry = false
+    /** This start-up's Bluetooth channel is done, and the session handed over has ended: see [sessionEnded]. */
+    @Volatile private var channelDone = false
+    @Volatile private var sessionDone = false
+    private val keepAliveLock = Any()
     private val writeLock = Any()
 
     /** Paired Bluetooth devices, cars or not: the driver picks theirs. Needs BLUETOOTH_CONNECT. */
@@ -122,17 +132,29 @@ object WirelessLink {
             .orEmpty()
 
     @SuppressLint("MissingPermission")
-    fun name(device: BluetoothDevice): String = device.alias ?: device.name ?: device.address
+    /** The car's Bluetooth name. Never its address, which would land in logs people post publicly. */
+    fun name(device: BluetoothDevice): String = device.alias ?: device.name ?: "the car"
 
     fun start(context: Context, device: BluetoothDevice) {
         stop(context)
+        SessionStatus.setRoute(SessionStatus.Route.ANDROID_AUTO_WIFI)
         val app = context.applicationContext
         WirelessAuto.driveStarted(app, device.address)
+        channelDone = false
+        sessionDone = false
+        // Now, while Gearslip is on screen: see WirelessKeepAlive.
+        WirelessKeepAlive.start(app)
         worker = Thread({
             // A test feature: anything unexpected ends the attempt, not the app.
             try {
                 startUp(app, device)
             } catch (e: Exception) {
+                // Stopped or replaced: what the interrupt broke isn't a failure to show, and the
+                // status now belongs to whatever came after.
+                if (worker !== Thread.currentThread()) {
+                    log.i("wireless start-up ended after it was stopped (${e.javaClass.simpleName})")
+                    return@Thread
+                }
                 log.e("wireless start-up failed", e)
                 SessionStatus.failed("Wireless start-up failed", "${e.javaClass.simpleName}: ${e.message}")
             }
@@ -152,7 +174,12 @@ object WirelessLink {
         } finally {
             // A newer start-up has the service now; stop() already ended this one's.
             if (worker === me) {
-                WirelessKeepAlive.stop(context)
+                // A session handed over carries on over Wi-Fi when the car closes Bluetooth, as
+                // some boxes do a second in (issue #195): it keeps the service until it ends too.
+                synchronized(keepAliveLock) {
+                    channelDone = true
+                    if (!handedOver || sessionDone) WirelessKeepAlive.stop(context)
+                }
                 if (!handedOver) onGaveUp?.invoke()
             }
         }
@@ -178,6 +205,17 @@ object WirelessLink {
                 return
             }
             if (worker !== me) return
+        }
+    }
+
+    /**
+     * Called by the activity when the session on the socket handed over ends. The keep-alive stops
+     * once the car's Bluetooth channel has closed too; while it's open, the car may ask again.
+     */
+    fun sessionEnded(context: Context) {
+        synchronized(keepAliveLock) {
+            sessionDone = true
+            if (channelDone) WirelessKeepAlive.stop(context)
         }
     }
 
@@ -216,6 +254,14 @@ object WirelessLink {
         joinedNet = null
     }
 
+    /** Set to the car's name when a VPN kept the phone from reaching it; the phone app shows a dialog. */
+    val vpnWarning: StateFlow<String?> get() = _vpnWarning
+    private val _vpnWarning = MutableStateFlow<String?>(null)
+
+    fun dismissVpnWarning() {
+        _vpnWarning.value = null
+    }
+
     /** A stable id for this phone as this app sees it, standing in for the serial a real phone sends. */
     @SuppressLint("HardwareIds")
     private fun deviceId(context: Context): String =
@@ -225,7 +271,8 @@ object WirelessLink {
     @SuppressLint("MissingPermission")
     private fun run(context: Context, device: BluetoothDevice): Boolean {
         val name = name(device)
-        log.i("--- wireless start-up with $name (${device.address}) ---")
+        // People post logs on public issues, so the car's Bluetooth address stays out.
+        log.i("--- wireless start-up with $name ---")
         SessionStatus.connecting("Bluetooth: reaching $name")
         val socket = try {
             // A running scan slows the connect, but stopping one needs BLUETOOTH_SCAN on Android
@@ -246,6 +293,7 @@ object WirelessLink {
         rfcomm = socket
         log.i("Bluetooth: channel open")
         // Before the Wi-Fi request: Android may refuse one from an app it sees as in the background.
+        // Usually running since start() already, which makes this a no-op; a second chance if not.
         WirelessKeepAlive.start(context)
         SessionStatus.connecting("Bluetooth: talking to $name")
 
@@ -289,12 +337,13 @@ object WirelessLink {
                         log.i("<- StartRequest: projection at $ip:$port")
                         target = ip to port
                         // The car asks again while the connection it got still hasn't heard from
-                        // it: it started its side over, and waits on a fresh connection. Issue #18:
-                        // a Bolt left Gearslip waiting 88 seconds on the old one, then hung up.
-                        // A session already under way is left alone.
+                        // it, or after that connection ended: it started its side over, and waits
+                        // on a fresh connection. Issue #18: a Bolt left Gearslip waiting 88 seconds
+                        // on the old one, then hung up. A wireless box whose car side drops does
+                        // the same after the session ended. A session under way is left alone.
                         val net = joinedNet
-                        if (net != null && activeSsid != null && handedOver && sessionWaiting?.invoke() == true) {
-                            log.w("the car asked again while the connection still waits for it - connecting again")
+                        if (net != null && activeSsid != null && handedOver && sessionIdle?.invoke() == true) {
+                            log.w("the car asked again while no session runs on the connection - connecting again")
                             val run = ++tcpRun
                             Thread({ connectTcp(context, output, name, net, ip, port, run) }, "gearslip-wireless-tcp").start()
                             continue
@@ -321,7 +370,18 @@ object WirelessLink {
                         // stream, which aborts its socket; a phone running Android Auto just
                         // carries on, so the repeat is ignored while that network is in use.
                         if (ssid == activeSsid) {
-                            log.i("InfoResponse again for \"$ssid\", which the phone is already on - ignoring it")
+                            // But with no session on the connection (it ended, or the car never
+                            // spoke), the car is starting over: answering nothing left a box
+                            // waiting until it dropped Bluetooth and began again, in a loop.
+                            val net = joinedNet
+                            val known = target
+                            if (net != null && known != null && handedOver && sessionIdle?.invoke() == true) {
+                                log.w("InfoResponse again for \"$ssid\" with no session running - connecting again on it")
+                                val run = ++tcpRun
+                                Thread({ connectTcp(context, output, name, net, known.first, known.second, run) }, "gearslip-wireless-tcp").start()
+                            } else {
+                                log.i("InfoResponse again for \"$ssid\", which the phone is already on - ignoring it")
+                            }
                             continue
                         }
                         val join = { ip: String, port: Int -> joinWifi(context, output, name, ssid, password, bssid, ip, port) }
@@ -437,14 +497,16 @@ object WirelessLink {
                 log.i("Bluetooth: $from connected to the Android Auto service")
             }
         } catch (e: IOException) {
-            knocker.join(500)
+            // stop() interrupts this thread before it closes the listener, so the join throws.
+            runCatching { knocker.join(500) }
             knocked.get()?.let { return it }
             done.set(true)
-            if (listener == null) return null // stopped
+            // stop() clears the worker before it closes the listener; listener is cleared only after.
+            if (listener == null || worker !== Thread.currentThread()) return null // stopped
             log.w("Bluetooth: no car connected within ${LISTEN_MS / 1000}s (${e.message})")
             SessionStatus.failed(
                 "Car didn't connect over Bluetooth",
-                "$name didn't open Android Auto with the phone. Check that wireless Android Auto is " +
+                "${name.replaceFirstChar { it.uppercase() }} didn't open Android Auto with the phone. Check that wireless Android Auto is " +
                     "on in the car's settings, then reconnect the phone from the car's Bluetooth menu.",
             )
             null
@@ -628,8 +690,16 @@ object WirelessLink {
                 }
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(ip, port), 5_000)
+                // A connect takes up to 5 s, and stop() or a newer run can come meanwhile: the
+                // socket is nobody's then, and handing it over would start a session anyway.
+                if (run != tcpRun) {
+                    log.i("TCP: connected, but the tries were called off meanwhile - closing it")
+                    socket.close()
+                    return
+                }
                 tcp = socket
                 handedOver = true
+                sessionDone = false
                 log.i("TCP: connected to $ip:$port (try ${attempt + 1})")
                 val start = onConnected
                 if (start == null) {
@@ -650,8 +720,11 @@ object WirelessLink {
                 Thread.sleep(1_000)
             }
         }
+        // Called off while trying: the channel and the status belong to whatever came after.
+        if (run != tcpRun) return
         log.e("TCP: gave up on $ip:$port", last)
         if (vpnActive(context)) {
+            _vpnWarning.value = name
             SessionStatus.failed(
                 "A VPN is blocking the car",
                 "Gearslip joined $name's network, but a VPN on this phone won't let it reach the car. " +

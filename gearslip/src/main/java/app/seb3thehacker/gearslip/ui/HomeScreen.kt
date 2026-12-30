@@ -2,6 +2,8 @@ package app.seb3thehacker.gearslip.ui
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.res.stringResource
 import app.seb3thehacker.gearslip.R
 import app.seb3thehacker.gearslip.speech.SpeechModels
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import android.content.Context
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.graphics.Color
 import app.seb3thehacker.gearslip.car.CarSettings
 import app.seb3thehacker.gearslip.car.BluetoothAudioCheck
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
@@ -70,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.seb3thehacker.gearslip.BuildConfig
+import app.seb3thehacker.gearslip.CertProvider
 import app.seb3thehacker.gearslip.SessionStatus
 import app.seb3thehacker.gearslip.notify.TestMessage
 import app.seb3thehacker.gearslip.stats.WorkedPrompt
@@ -82,6 +87,7 @@ fun HomeScreen(
     onOpenLogs: () -> Unit,
     onDisconnect: () -> Unit,
     onOpenCarGroup: (CarGroup) -> Unit,
+    onReplaySetup: () -> Unit = {},
 ) {
     val status by SessionStatus.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -111,7 +117,9 @@ fun HomeScreen(
                     Spacer(Modifier.height(16.dp))
                     StatusCard(status, onOpenCarGroup)
                     if (live) BluetoothMissingCard()
+                    CableNeedsCertCard(status, onOpenCarGroup)
                     if (live) BackgroundLocationCard()
+                    MapAppLocationCard()
                     BluetoothAddressCard()
                     VoiceDownloadCard()
                     // The first drive that worked asks once to share it, right under the result.
@@ -163,12 +171,20 @@ fun HomeScreen(
                             icon = Icons.AutoMirrored.Filled.List,
                             trailing = { Arrow() },
                         )
+                        SettingsDivider()
+                        SettingsRow(
+                            stringResource(R.string.settings_replay),
+                            Modifier.clickable(onClick = onReplaySetup),
+                            subtitle = stringResource(R.string.settings_replay_sub),
+                            icon = Icons.Filled.Refresh,
+                            trailing = { Arrow() },
+                        )
                     }
                     Spacer(Modifier.height(16.dp))
                 }
 
                 if (live) {
-                    Button(onClick = onDisconnect, modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).height(56.dp)) {
+                    Button(onClick = onDisconnect, modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).heightIn(min = 56.dp)) {
                         Text(stringResource(R.string.home_disconnect))
                     }
                 }
@@ -230,7 +246,7 @@ private fun WhatsNewCard() {
 /** The app's name and version, fixed above Home's scrolling cards. Settings are rows on Home itself. */
 @Composable
 private fun HomeHeader() {
-    val debug = BuildConfig.DEBUG
+    val debug = BuildConfig.DEV_BUILD
     val content = if (debug) OnDebugYellow else MaterialTheme.colorScheme.onBackground
     Surface(color = if (debug) DebugYellow else Color.Transparent, contentColor = content) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 16.dp, bottom = 12.dp)) {
@@ -253,6 +269,41 @@ private fun HomeHeader() {
 }
 
 /** Bluetooth audio is chosen, but the phone isn't connected to the car. See [BluetoothAudioCheck]. */
+/**
+ * CarPlay was chosen and no certificate is set up, but a car came over the cable. A cable is
+ * always Android Auto, which needs a certificate: say so and open the certificate settings.
+ */
+@Composable
+private fun CableNeedsCertCard(status: SessionStatus.Snapshot, onOpenCarGroup: (CarGroup) -> Unit) {
+    val context = LocalContext.current
+    CarSettings.carSystem.collectAsStateWithLifecycle().value
+    // Gearslip doesn't answer the cable in this case, so look for the car on it every few seconds.
+    var plugged by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            plugged = app.seb3thehacker.gearslip.AppSettings.usbWaitsForCert(context) &&
+                app.seb3thehacker.gearslip.CableLink.attached(context) != null
+            kotlinx.coroutines.delay(2_000)
+        }
+    }
+    if (!plugged) return
+    val dark = gearslipDark()
+    val container = warningContainer(dark)
+    val content = onWarningContainer(dark)
+    Spacer(Modifier.height(16.dp))
+    Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.extraLarge) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.home_cable_cert_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.home_cable_cert_body), style = MaterialTheme.typography.bodyMedium)
+            Button(
+                colors = ButtonDefaults.buttonColors(containerColor = content, contentColor = container),
+                onClick = { onOpenCarGroup(CarGroup.CONNECTION) },
+                modifier = Modifier.padding(top = 4.dp),
+            ) { Text(stringResource(R.string.status_cert_button)) }
+        }
+    }
+}
+
 @Composable
 private fun BluetoothMissingCard() {
     val missing by BluetoothAudioCheck.missing.collectAsStateWithLifecycle()
@@ -282,6 +333,13 @@ private fun BluetoothMissingCard() {
                 },
                 modifier = Modifier.padding(top = 4.dp),
             ) { Text(stringResource(R.string.bluetooth_settings)) }
+            if (BluetoothAudioCheck.canPlayThroughGearslip) {
+                OutlinedButton(
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = content),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, content),
+                    onClick = BluetoothAudioCheck::playThroughGearslip,
+                ) { Text(stringResource(R.string.bt_play_through_gearslip)) }
+            }
         }
     }
 }
@@ -340,6 +398,64 @@ private fun BackgroundLocationCard() {
     }
 }
 
+/**
+ * The car's map app needs location all the time too, not only Gearslip: with it allowed only
+ * while in use, the map freezes soon after the phone locks (issue #131). Gearslip can't grant it,
+ * so the card opens the app's App info. It shows with or without a car, since the fix is best made
+ * parked, and checks again whenever Home comes back, so it goes away once fixed.
+ */
+@Composable
+private fun MapAppLocationCard() {
+    val context = LocalContext.current
+    var found by remember { mutableStateOf<app.seb3thehacker.gearslip.host.MapAppLocation.Found?>(null) }
+    var checks by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { checks++ }
+    LaunchedEffect(checks) {
+        found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            app.seb3thehacker.gearslip.host.MapAppLocation.check(context)
+        }
+    }
+    val map = found ?: return
+    val approximate = map.problem == app.seb3thehacker.gearslip.host.MapAppLocation.Problem.APPROXIMATE
+    val dark = gearslipDark()
+    val container = warningContainer(dark)
+    val content = onWarningContainer(dark)
+    Spacer(Modifier.height(16.dp))
+    Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.extraLarge) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(if (approximate) R.string.home_map_precise_title else R.string.home_map_location_title, map.label),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                stringResource(if (approximate) R.string.home_map_precise_body else R.string.home_map_location_body, map.label),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = content, contentColor = container),
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", map.packageName, null))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                ) { Text(stringResource(R.string.home_map_location_open)) }
+                androidx.compose.material3.TextButton(
+                    colors = ButtonDefaults.textButtonColors(contentColor = content),
+                    onClick = {
+                        app.seb3thehacker.gearslip.host.MapAppLocation.notNow(context, map.packageName)
+                        found = null
+                    },
+                ) { Text(stringResource(R.string.home_location_not_now)) }
+            }
+        }
+    }
+}
+
 /** While the voice models download, how far along they are; nothing otherwise. */
 @Composable
 private fun VoiceDownloadCard() {
@@ -376,6 +492,11 @@ private fun StatusCard(status: SessionStatus.Snapshot, onOpenCarGroup: (CarGroup
     val context = LocalContext.current
     val grapheneOs = remember { UsageStats.isGrapheneOs(context) }
     val noCar = chargingWithNoCar(status.phase == SessionStatus.Phase.IDLE)
+    // Switched off under Connection, no car connects, so the card says so instead of promising
+    // that Gearslip opens by itself.
+    val enabled by remember { app.seb3thehacker.gearslip.AppSettings.gearslipEnabledFlow(context) }.collectAsStateWithLifecycle()
+    val off = enabled == false &&
+        (status.phase == SessionStatus.Phase.IDLE || status.phase == SessionStatus.Phase.DISCONNECTED)
     Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.extraLarge) {
       Column(Modifier.fillMaxWidth().padding(24.dp)) {
         Row(
@@ -396,59 +517,102 @@ private fun StatusCard(status: SessionStatus.Snapshot, onOpenCarGroup: (CarGroup
             }
             Column {
                 // The steady states read from strings.xml; a stage or a failure comes with its own text.
-                val headline = when (status.phase) {
+                val headline = if (off) stringResource(R.string.status_off) else when (status.phase) {
                     SessionStatus.Phase.IDLE -> stringResource(R.string.status_idle)
                     SessionStatus.Phase.CONNECTING -> stringResource(R.string.status_connecting)
                     SessionStatus.Phase.PROJECTING -> stringResource(R.string.status_projecting)
                     SessionStatus.Phase.DISCONNECTED -> stringResource(R.string.status_disconnected)
                     SessionStatus.Phase.FAILED -> status.headline
                 }
-                val detail = when (status.phase) {
-                    SessionStatus.Phase.IDLE -> stringResource(
-                        when {
-                            !noCar -> R.string.status_idle_detail
-                            grapheneOs -> R.string.status_no_car_graphene
-                            else -> R.string.status_no_car
-                        },
-                    )
+                val detail = if (off) stringResource(R.string.status_off_detail) else when (status.phase) {
+                    SessionStatus.Phase.IDLE -> stringResource(R.string.status_idle_detail)
                     SessionStatus.Phase.PROJECTING -> stringResource(R.string.status_projecting_detail)
                     SessionStatus.Phase.DISCONNECTED -> stringResource(R.string.status_disconnected_detail)
                     SessionStatus.Phase.CONNECTING -> when (status.stuckOn) {
                         SessionStatus.Link.CABLE -> stringResource(R.string.status_stuck_cable)
                         SessionStatus.Link.WIRELESS -> stringResource(R.string.status_stuck_wireless)
+                        SessionStatus.Link.CARPLAY_SILENT -> stringResource(R.string.status_stuck_carplay)
                         null -> status.detail
                     }
                     else -> status.detail
                 }
                 Text(headline, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                // How the phone reaches the car, while there is a car.
+                val route = status.route.takeIf { live || status.phase == SessionStatus.Phase.FAILED }
+                if (route != null) {
+                    Text(
+                        stringResource(
+                            when (route) {
+                                SessionStatus.Route.ANDROID_AUTO_USB -> R.string.status_route_android_auto_usb
+                                SessionStatus.Route.ANDROID_AUTO_WIFI -> R.string.status_route_android_auto_wifi
+                                SessionStatus.Route.CARPLAY_WIFI -> R.string.status_route_carplay_wifi
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(detail, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        // GrapheneOS keeps its USB-C port setting under Security & privacy.
-        if (noCar && grapheneOs) {
+        // The longer advice waits behind a link, so a new driver sees one line and a button.
+        val quiet = status.phase == SessionStatus.Phase.IDLE || status.phase == SessionStatus.Phase.DISCONNECTED
+        val carSystem by CarSettings.carSystem.collectAsStateWithLifecycle()
+        if (quiet && !off && carSystem != app.seb3thehacker.gearslip.car.CarSystem.CARPLAY) {
+            var tips by rememberSaveable { mutableStateOf(false) }
+            androidx.compose.material3.TextButton(onClick = { tips = !tips }) {
+                Text(stringResource(R.string.status_not_working))
+            }
+            if (tips) {
+                Text(
+                    stringResource(
+                        when {
+                            !noCar -> R.string.status_tips
+                            grapheneOs -> R.string.status_no_car_graphene
+                            else -> R.string.status_no_car
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                // GrapheneOS keeps its USB-C port setting under Security & privacy.
+                if (noCar && grapheneOs) {
+                    Spacer(Modifier.height(8.dp))
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) } },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    ) { Text(stringResource(R.string.status_open_settings), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
+        if (status.stuckOn == SessionStatus.Link.CARPLAY_SILENT && !off) {
             Spacer(Modifier.height(12.dp))
-            // Full width and the same height as the connect buttons under it, so the card's buttons line up.
             androidx.compose.material3.FilledTonalButton(
-                onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) } },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-            ) { Text(stringResource(R.string.status_open_settings), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+                onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            ) { Text(stringResource(R.string.apple_setup_pair_open), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
         }
         // A car that wouldn't connect may have turned the certificate down; it's set up under Connection.
-        if (status.phase == SessionStatus.Phase.FAILED || status.stuckOn != null) {
+        // CarPlay uses none.
+        if ((status.phase == SessionStatus.Phase.FAILED || status.stuckOn != null) && status.route != SessionStatus.Route.CARPLAY_WIFI) {
             Spacer(Modifier.height(12.dp))
             Text(stringResource(R.string.status_cert_hint), style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(8.dp))
             androidx.compose.material3.FilledTonalButton(
                 onClick = { onOpenCarGroup(CarGroup.CONNECTION) },
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             ) { Text(stringResource(R.string.status_cert_button), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
         }
-        // The other way in: wireless, right under the cable's instructions.
-        if (!live) {
+        // Off, the connect buttons would do nothing; turning Gearslip back on is the one thing to do.
+        if (off) {
             Spacer(Modifier.height(20.dp))
-            WirelessButton()
-            CableButton()
+            Button(
+                onClick = { app.seb3thehacker.gearslip.AppSettings.setGearslipEnabled(context, true) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            ) { Text(stringResource(R.string.status_turn_on), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+        }
+        if (!live && !off) {
+            Spacer(Modifier.height(20.dp))
+            ConnectControls()
         }
       }
     }
@@ -489,3 +653,66 @@ private const val NO_CAR_MS = 10_000L
 private fun Context.appVersionName(): String =
     runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
 
+/** Which link the Connect button uses. Automatic takes the cable when one is plugged in. */
+private enum class LinkChoice(val label: Int) {
+    AUTO(R.string.connect_link_auto), CABLE(R.string.connect_link_cable), WIRELESS(R.string.connect_link_wireless)
+}
+
+/**
+ * One Connect button for every link. A small selector under it is there for the driver who cares
+ * which one runs; the button itself reads the same either way. The link buttons keep their
+ * dialogs, and this asks for them by counting up a request.
+ */
+@Composable
+private fun ConnectControls() {
+    val context = LocalContext.current
+    var choice by rememberSaveable { mutableStateOf(LinkChoice.AUTO) }
+    var menu by remember { mutableStateOf(false) }
+    // Android Auto or the CarPlay protocol, one tap apart. CarPlay takes the wireless link over;
+    // the cable stays Android Auto.
+    val system by CarSettings.carSystem.collectAsStateWithLifecycle()
+    val carPlay = system == app.seb3thehacker.gearslip.car.CarSystem.CARPLAY
+    // Reset on a switch, or the other link's button would act on an old tap as it appears.
+    var cable by remember(carPlay) { mutableStateOf(0) }
+    var wireless by remember(carPlay) { mutableStateOf(0) }
+    val cableOn = remember { app.seb3thehacker.gearslip.AppSettings.cableEnabled(context) }
+    CarSystemSwitch()
+    CarSystemHint()
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = {
+            val useCable = cableOn && !carPlay && when (choice) {
+                LinkChoice.CABLE -> true
+                LinkChoice.WIRELESS -> false
+                LinkChoice.AUTO -> app.seb3thehacker.gearslip.CableLink.attached(context) != null
+            }
+            if (useCable) cable++ else wireless++
+        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+    ) {
+        Text(stringResource(R.string.connect), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (carPlay) {
+            Spacer(Modifier.width(10.dp))
+            AlphaBadge()
+        }
+    }
+    if (cableOn && !carPlay) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.TextButton(onClick = { menu = true }) {
+                Text(stringResource(R.string.connect_link_label, stringResource(choice.label)))
+            }
+            androidx.compose.material3.DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                LinkChoice.entries.forEach { option ->
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(stringResource(option.label)) },
+                        onClick = { choice = option; menu = false },
+                    )
+                }
+            }
+        }
+    }
+    // The link buttons stay in the tree for their dialogs and permission prompts.
+    if (carPlay) AppleCarButton(main = true, request = wireless, showButton = false)
+    else WirelessButton(request = wireless, showButton = false)
+    CableButton(request = cable, showButton = false)
+}

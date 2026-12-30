@@ -1,5 +1,7 @@
 package app.seb3thehacker.gearslip.car
 
+import app.seb3thehacker.gearslip.mirror.IconPackManager
+import app.seb3thehacker.gearslip.BuildConfig
 import app.seb3thehacker.gearslip.GearslipLog
 import app.seb3thehacker.gearslip.car.theme.DarkStyle
 import android.content.Context
@@ -52,6 +54,21 @@ enum class PreviewSize { LAST_CAR, FILL, CUSTOM }
 enum class VideoQuality(val maxShortSide: Int) { LIGHT(720), STANDARD(1080), HIGH(2160) }
 
 /**
+ * How much of the picture's data budget the car gets, on top of the quality above. [AUTO] is the
+ * usual rate; [HIGHER] and [HIGHEST] raise it by half and by double, for a dark or AMOLED map that
+ * shows blocks. The encoder's own limit still applies, and a Wi-Fi link that can't keep up still
+ * makes the rate back off.
+ */
+/**
+ * What the car's screen speaks. [ANDROID_AUTO] works over a cable or Wi-Fi and needs a car
+ * certificate. [CARPLAY] is wireless only and needs none, since the phone checks the car rather
+ * than the other way round. CarPlay is a beta.
+ */
+enum class CarSystem { ANDROID_AUTO, CARPLAY }
+
+enum class VideoBitrate(val share: Float) { AUTO(1f), HIGHER(1.5f), HIGHEST(2f) }
+
+/**
  * How the car's taps map onto the screen. [AUTO] sends them as the car reports them, the way the
  * 2018 Uconnect needs, until one lands outside the picture, which shows the car is reporting in
  * its touch panel's own size; from then on they're scaled. [AS_SENT] and [SCALED] fix the choice.
@@ -89,6 +106,7 @@ private const val KEY_LOCATION_WARNING = "car_location_warning"
     private const val KEY_PLAYER_LEFT = "car_player_left"
     private const val KEY_NAV_MIC = "car_nav_mic"
 private const val KEY_APP_COLORS = "car_app_colors"
+private const val KEY_USE_CUSTOM_ICON_PACK = "car_use_custom_icon_pack"
     private const val KEY_DEFAULT_HIDDEN = "car_default_hidden"
     private const val KEY_THEME = "car_app_theme"
     private const val KEY_UI_THEME = "car_ui_theme"
@@ -96,9 +114,11 @@ private const val KEY_APP_COLORS = "car_app_colors"
     private const val KEY_PINNED = "car_pinned_apps"
     private const val KEY_APP_ORDER = "car_app_order"
     private const val KEY_HIDDEN_APPS = "car_hidden_apps"
+    private const val KEY_SHOW_ALL_PHONE_APPS = "car_show_all_phone_apps"
     private const val KEY_EXPERIMENTAL_FEATURES = "car_experimental_features"
     private const val KEY_SYSTEM_SPEECH = "car_system_speech"
     private const val KEY_CAR_SENSORS = "car_sensors_enabled"
+    private const val KEY_PASSENGER_UNLOCK = "car_passenger_unlock"
     private const val KEY_ADAPTIVE_VIDEO = "adaptive_video_enabled"
 private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     private const val KEY_DEBUG_BADGE = "debug_badge"
@@ -110,6 +130,9 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     private const val KEY_PREVIEW_SIZE = "preview_size"
     private const val KEY_PREVIEW_CUSTOM = "preview_custom_size"
     private const val KEY_VIDEO_QUALITY = "car_video_quality"
+    private const val KEY_VIDEO_BITRATE = "car_video_bitrate"
+    private const val KEY_CAR_SYSTEM = "car_system"
+    private const val KEY_SHIZUKU_ONLY = "car_shizuku_only"
     private const val KEY_TOUCH_SCALE = "car_touch_scale"
     private const val KEY_SPEECH_SERVER = "speech_server_url"
     private const val KEY_SPEECH_SERVER_MODEL = "speech_server_model"
@@ -150,7 +173,11 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     private val playerTitleFlow = MutableStateFlow(false)
     private val playerLeftFlow = MutableStateFlow(false)
     private val navMicFlow = MutableStateFlow(true)
+    // Keep the user's App Colors preference while temporarily suppressing it for custom icons.
     private val appColorsFlow = MutableStateFlow(true)
+    private val appColorsActiveFlow = MutableStateFlow(true)
+    private val useCustomIconPackFlow = MutableStateFlow(true)
+    private val customIconPackAppliedFlow = MutableStateFlow(false)
     private val themeFlow = MutableStateFlow(AppTheme.PHONE)
     val appTheme: StateFlow<AppTheme> = themeFlow
     private val darkStyleFlow = MutableStateFlow(DarkStyle.BLACK)
@@ -164,10 +191,12 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     private val pinnedFlow = MutableStateFlow<Set<String>>(emptySet())
     private val appOrderFlow = MutableStateFlow<List<String>>(emptyList())
     private val hiddenAppsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val showAllPhoneAppsFlow = MutableStateFlow(false)
     private val experimentalFeaturesFlow = MutableStateFlow(false)
     private val systemSpeechFlow = MutableStateFlow(false)
     private val carSensorsFlow = MutableStateFlow(false)
-    private val adaptiveVideoFlow = MutableStateFlow(false)
+    private val passengerUnlockFlow = MutableStateFlow(false)
+    private val adaptiveVideoFlow = MutableStateFlow(true)
     private val clusterVideoFlow = MutableStateFlow(true)
     private val debugBadgeFlow = MutableStateFlow(true)
     private val seenSafetyWarningFlow = MutableStateFlow(false)
@@ -210,6 +239,31 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     /** Takes effect the next time the car connects: the video size is agreed at the start. */
     val videoQuality: StateFlow<VideoQuality> = videoQualityFlow
     val touchScale: StateFlow<TouchScale> = touchScaleFlow
+
+    private val carSystemFlow = MutableStateFlow(CarSystem.ANDROID_AUTO)
+
+    /** The driver's choice; see [CarSystem]. Use [carPlay] to ask whether CarPlay is in use. */
+    val carSystem: StateFlow<CarSystem> = carSystemFlow
+
+    /** CarPlay chosen. */
+    val carPlay: Boolean
+        get() = carSystemFlow.value == CarSystem.CARPLAY
+
+    fun setCarSystem(system: CarSystem) {
+        carSystemFlow.value = system
+        AppSettings.putString(app, KEY_CAR_SYSTEM, system.name)
+        AppSettings.applyGearslipEnabled(app)
+    }
+
+    private val videoBitrateFlow = MutableStateFlow(VideoBitrate.AUTO)
+
+    /** Takes effect the next time the car connects, like [videoQuality]. */
+    val videoBitrate: StateFlow<VideoBitrate> = videoBitrateFlow
+
+    fun setVideoBitrate(bitrate: VideoBitrate) {
+        videoBitrateFlow.value = bitrate
+        AppSettings.putString(app, KEY_VIDEO_BITRATE, bitrate.name)
+    }
 
     fun setVideoQuality(quality: VideoQuality) {
         videoQualityFlow.value = quality
@@ -273,6 +327,19 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
      * Spotify, still reach the car.
      */
     val shizukuAudio: StateFlow<Boolean> = shizukuAudioFlow
+
+    private val shizukuOnlyFlow = MutableStateFlow(false)
+
+    /**
+     * With Shizuku chosen, stay silent rather than fall back to sharing the screen when Shizuku
+     * isn't ready or can't record. Without it, the screen-share prompt comes up instead.
+     */
+    val shizukuOnly: StateFlow<Boolean> = shizukuOnlyFlow
+
+    fun setShizukuOnly(on: Boolean) {
+        shizukuOnlyFlow.value = on
+        AppSettings.putString(app, KEY_SHIZUKU_ONLY, on.toString())
+    }
 
     fun setShizukuAudio(on: Boolean) {
         shizukuAudioFlow.value = on
@@ -382,6 +449,14 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     /** The tiles left out of the car's app drawer, by [Entry.componentId]. */
     val hiddenApps: StateFlow<Set<String>> = hiddenAppsFlow
 
+    /** Whether every installed phone app is listed in the car launcher, beyond selected shortcuts. */
+    val showAllPhoneApps: StateFlow<Boolean> = showAllPhoneAppsFlow
+
+    fun setShowAllPhoneApps(on: Boolean) {
+        showAllPhoneAppsFlow.value = on
+        AppSettings.putString(app, KEY_SHOW_ALL_PHONE_APPS, on.toString())
+    }
+
     /** Flattened component names of the map and media apps used last, brought back on connect. */
     val lastNav: StateFlow<String?> = lastNavFlow
     val lastMedia: StateFlow<String?> = lastMediaFlow
@@ -402,7 +477,13 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     val navMic: StateFlow<Boolean> = navMicFlow
 
     /** Nav bar buttons, the Apps page and app screens wear the colour each app's icon is drawn on. */
-    val appColors: StateFlow<Boolean> = appColorsFlow
+    val appColors: StateFlow<Boolean> = appColorsActiveFlow
+
+    /** Whether Gearslip should use the installed custom icon pack when resolving app artwork. */
+    val useCustomIconPack: StateFlow<Boolean> = useCustomIconPackFlow
+
+    /** True only while the setting is on and a supported icon pack is installed. */
+    val customIconPackApplied: StateFlow<Boolean> = customIconPackAppliedFlow
 
     /** Lyrics from BetterLyrics and KuGou as well as LRCLIB; off sends song details to LRCLIB only. */
 
@@ -500,10 +581,10 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     /** Gearslip reads the map app's turns aloud on the car's directions channel; see DirectionsVoice. */
     val speakDirections: StateFlow<Boolean> = speakDirectionsFlow
 
-    /** The edge of the car screen on the turn's side glows as the turn comes up. */
+    /** The edge of the car screen on the turn's side glows as the turn comes up. Experimental: applies only while [experimentalFeaturesEnabled] is on too. */
     val turnGlow: StateFlow<Boolean> = turnGlowFlow
 
-    /** A short chime from the turn's side of the car (or rising for right, falling for left) just before it. */
+    /** A short chime from the turn's side of the car (or rising for right, falling for left) just before it. Experimental, as [turnGlow]. */
     val turnChime: StateFlow<Boolean> = turnChimeFlow
 
     /** The turns go out on the music channel instead, for cars the directions channel upsets. */
@@ -544,6 +625,15 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
      * for why the raw sensor feed it shows is worth gating - the field labels are unverified.
      */
     val carSensorsEnabled: StateFlow<Boolean> = carSensorsFlow
+
+    /**
+     * Lets a passenger unlock parts of the driving lock for a few minutes: see [DrivingLock].
+     * Off by default, and applies only while [experimentalFeaturesEnabled] is on too.
+     */
+    val passengerUnlock: StateFlow<Boolean> = passengerUnlockFlow
+
+    /** [passengerUnlock] as it applies right now, with the experimental switch taken in. */
+    val passengerUnlockActive: Boolean get() = passengerUnlockFlow.value && experimentalFeaturesFlow.value
 
     /**
      * Video bitrate that backs off when the car, or the Wi-Fi to it, falls behind. Takes effect
@@ -599,6 +689,9 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
         playerLeftFlow.value = AppSettings.getString(app, KEY_PLAYER_LEFT, "false") == "true"
         navMicFlow.value = AppSettings.getString(app, KEY_NAV_MIC, "true") == "true"
         appColorsFlow.value = AppSettings.getString(app, KEY_APP_COLORS, "true") == "true"
+        useCustomIconPackFlow.value = AppSettings.getString(app, KEY_USE_CUSTOM_ICON_PACK, "true") == "true"
+        IconPackManager.setEnabled(useCustomIconPackFlow.value)
+        refreshCustomIconPackState()
         pipeAudioFlow.value = AppSettings.getString(app, KEY_PIPE_AUDIO, "true") == "true"
         // Until the driver sets it, on for USB audio and off for Bluetooth, where the map app's
         // own voice already reaches the car.
@@ -617,6 +710,7 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
             .split(",").filter { it.isNotEmpty() }
         hiddenAppsFlow.value = AppSettings.getString(app, KEY_HIDDEN_APPS, "")
             .split(",").filter { it.isNotEmpty() }.toSet()
+        showAllPhoneAppsFlow.value = AppSettings.getString(app, KEY_SHOW_ALL_PHONE_APPS, "false") == "true"
         experimentalFeaturesFlow.value = AppSettings.getString(app, KEY_EXPERIMENTAL_FEATURES, "false") == "true"
         // Unset: on when the phone recognizes speech on the phone itself, so nothing leaves it and
         // Gearslip's own models (about 270 MB in memory) never load. Otherwise Gearslip's models.
@@ -626,7 +720,8 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
             else -> runCatching { android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(app) }.getOrDefault(false)
         }
         carSensorsFlow.value = AppSettings.getString(app, KEY_CAR_SENSORS, "false") == "true"
-        adaptiveVideoFlow.value = AppSettings.getString(app, KEY_ADAPTIVE_VIDEO, "false") == "true"
+        passengerUnlockFlow.value = AppSettings.getString(app, KEY_PASSENGER_UNLOCK, "false") == "true"
+        adaptiveVideoFlow.value = AppSettings.getString(app, KEY_ADAPTIVE_VIDEO, "true") == "true"
         clusterVideoFlow.value = AppSettings.getString(app, KEY_CLUSTER_VIDEO, "true") == "true"
         debugBadgeFlow.value = AppSettings.getString(app, KEY_DEBUG_BADGE, "true") == "true"
         seenSafetyWarningFlow.value = AppSettings.getString(app, KEY_SEEN_SAFETY_WARNING, "false") == "true"
@@ -647,6 +742,13 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
         videoQualityFlow.value = runCatching {
             VideoQuality.valueOf(AppSettings.getString(app, KEY_VIDEO_QUALITY, VideoQuality.STANDARD.name))
         }.getOrDefault(VideoQuality.STANDARD)
+        carSystemFlow.value = runCatching {
+            CarSystem.valueOf(AppSettings.getString(app, KEY_CAR_SYSTEM, CarSystem.ANDROID_AUTO.name))
+        }.getOrDefault(CarSystem.ANDROID_AUTO)
+        videoBitrateFlow.value = runCatching {
+            VideoBitrate.valueOf(AppSettings.getString(app, KEY_VIDEO_BITRATE, VideoBitrate.AUTO.name))
+        }.getOrDefault(VideoBitrate.AUTO)
+        shizukuOnlyFlow.value = AppSettings.getString(app, KEY_SHIZUKU_ONLY, "false") == "true"
         touchScaleFlow.value = runCatching {
             TouchScale.valueOf(AppSettings.getString(app, KEY_TOUCH_SCALE, TouchScale.AUTO.name))
         }.getOrDefault(TouchScale.AUTO)
@@ -718,7 +820,22 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
 
     fun setAppColors(on: Boolean) {
         appColorsFlow.value = on
+        appColorsActiveFlow.value = on && !customIconPackAppliedFlow.value
         AppSettings.putString(app, KEY_APP_COLORS, on.toString())
+    }
+
+    fun setUseCustomIconPack(on: Boolean) {
+        useCustomIconPackFlow.value = on
+        IconPackManager.setEnabled(on)
+        refreshCustomIconPackState()
+        AppSettings.putString(app, KEY_USE_CUSTOM_ICON_PACK, on.toString())
+    }
+
+    private fun refreshCustomIconPackState() {
+        val applied = useCustomIconPackFlow.value &&
+                IconPackManager.isInstalled(app)
+        customIconPackAppliedFlow.value = applied
+        appColorsActiveFlow.value = appColorsFlow.value && !applied
     }
 
     fun setNavMic(on: Boolean) {
@@ -802,6 +919,11 @@ private const val KEY_CLUSTER_VIDEO = "cluster_video_enabled"
     fun setClusterVideoEnabled(on: Boolean) {
         clusterVideoFlow.value = on
         AppSettings.putString(app, KEY_CLUSTER_VIDEO, on.toString())
+    }
+
+    fun setPassengerUnlock(on: Boolean) {
+        passengerUnlockFlow.value = on
+        AppSettings.putString(app, KEY_PASSENGER_UNLOCK, on.toString())
     }
 
     fun setCarSensorsEnabled(on: Boolean) {

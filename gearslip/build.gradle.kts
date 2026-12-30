@@ -40,7 +40,7 @@ val gitVersion: GitVersion = run {
         }.standardOutput.asText.get().trim()
     }.getOrNull().orEmpty()
     val match = Regex("""^v((\d+)\.(\d+)\.(\d+)(?:-([A-Za-z]+))?)(?:-(\d+)-g([0-9a-f]+))?$""").find(described)
-        ?: return@run GitVersion("0.0.0-dev", 1) // no git or no tags, e.g. a source download
+        ?: return@run GitVersion("0.6.0.5", 6005) // no git or no tags, e.g. a source download
     val (base, major, minor, patch, suffix, since, commit) = match.destructured
     val stage = when (suffix.lowercase()) {
         "" -> 9
@@ -75,6 +75,9 @@ android {
         // Where opted-in phones send their daily usage note: the stats-worker/ Worker's address,
         // set as gearslipStatsUrl in gradle.properties. Left empty, nothing is ever sent.
         buildConfigField("String", "STATS_URL", "\"${project.findProperty("gearslipStatsUrl") ?: ""}\"")
+        // A debug (.dev) build, whether or not it's debuggable. Use this, not BuildConfig.DEBUG,
+        // which follows isDebuggable and so turns false in a normal debug build.
+        buildConfigField("boolean", "DEV_BUILD", "false")
     }
 
     signingConfigs {
@@ -104,12 +107,17 @@ android {
             applicationIdSuffix = ".dev"
             signingConfigs.findByName("release")?.let { signingConfig = it }
             manifestPlaceholders["appLabel"] = "Gearslip Debug"
+            buildConfigField("boolean", "DEV_BUILD", "true")
+            // Not debuggable, so it runs at release speed: a debuggable app can't use ART's fast
+            // interpreter, and scrolling stalled 70-110 ms on new rows. -Pdebuggable turns it back on
+            // for a debugger or adb run-as. Perfetto and simpleperf still work (profileable).
+            isDebuggable = project.hasProperty("debuggable")
             // English (XA) and Arabic (XB) under the phone's languages: stretched, accented and
             // right-to-left text, which shows what's still hardcoded and what doesn't fit.
             isPseudoLocalesEnabled = true
-            // Shrunk with R8 like a release, so a debug install behaves like what ships (a keep
-            // rule missing for release shows up here first). -PnoR8 skips it for a quicker build.
-            if (!project.hasProperty("noR8")) {
+            // No R8, so builds are quick. -PR8 shrinks it like a release, which is how to catch a
+            // missing keep rule before one ships.
+            if (project.hasProperty("R8")) {
                 isMinifyEnabled = true
                 isShrinkResources = true
                 proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -128,11 +136,12 @@ android {
     // (res/resources.properties).
     //
     // Only languages that are mostly translated ship, so the app never comes up half in English.
-    // Danish and Estonian are still early on Weblate; add them here once they're close to done.
+    // Danish, Estonian, Greek, and Hungarian are still early on Weblate; add them here once
+    // they're close to done.
     androidResources {
         generateLocaleConfig = true
         localeFilters += listOf(
-            "en", "ar", "cs", "de", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt-rBR", "ro", "ru",
+            "en", "ar", "ca", "cs", "de", "es", "fi", "fr", "it", "ja", "ko", "nl", "pl", "pt-rBR", "ro", "ru",
             "sv", "tr", "uk", "zh-rCN",
         )
     }
@@ -143,6 +152,9 @@ android {
         // A string dropped from English stays in the languages until Weblate's Cleanup add-on
         // removes it there, and those files are Weblate's alone, so that gap mustn't fail a build.
         warning += "ExtraTranslation"
+        // An API newer than minSdk crashes on the oldest phones Gearslip supports (issue #214).
+        // Fatal stops the release build, which runs lint's vital checks.
+        fatal += "NewApi"
     }
 
     compileOptions {
@@ -211,6 +223,8 @@ dependencies {
     implementation(libs.shizuku.provider)
     // Lottie, Apache 2.0: plays the animated Meteocons weather icons in assets/meteocons (MIT).
     implementation(libs.lottie.compose)
+    // Wireless CarPlay, phone side (beta): ported from CarDeck (MIT), see NOTICE.md.
+    implementation(project(":carplay"))
     testImplementation(libs.junit)
     // Android's own org.json is a stub in unit tests; the real one parses Gearslip app screens there.
     testImplementation(libs.org.json)

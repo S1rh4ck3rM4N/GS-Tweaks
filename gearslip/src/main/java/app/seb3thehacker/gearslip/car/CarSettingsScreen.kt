@@ -66,6 +66,7 @@ fun CarSettingsScreen() {
     val speakDirections by CarSettings.speakDirections.collectAsState()
     val turnGlow by CarSettings.turnGlow.collectAsState()
     val turnChime by CarSettings.turnChime.collectAsState()
+    val experimental by CarSettings.experimentalFeaturesEnabled.collectAsState()
     val directionsOverMusic by CarSettings.directionsOverMusic.collectAsState()
     val bluetoothWarning by CarSettings.bluetoothWarning.collectAsState()
     val locationWarning by CarSettings.locationWarning.collectAsState()
@@ -74,6 +75,7 @@ fun CarSettingsScreen() {
     val playerLeft by CarSettings.playerLeft.collectAsState()
     val navMic by CarSettings.navMic.collectAsState()
             val appColors by CarSettings.appColors.collectAsState()
+            val customIconPackApplied by CarSettings.customIconPackApplied.collectAsState()
     val theme by CarSettings.appTheme.collectAsState()
     val uiTheme by CarSettings.uiTheme.collectAsState()
     val darkStyle by CarSettings.darkStyle.collectAsState()
@@ -188,7 +190,13 @@ fun CarSettingsScreen() {
                         ) { CarSettings.setNavBarMode(it) }
                     }
                     item {
-                        SwitchRow(stringResource(R.string.car_app_colors), stringResource(R.string.car_app_colors_note), appColors) { CarSettings.setAppColors(it) }
+                        SwitchRow(
+                            stringResource(R.string.car_app_colors),
+                            stringResource(if (customIconPackApplied) R.string.car_app_colors_icon_pack_note else R.string.car_app_colors_note),
+                            appColors,
+                            enabled = !customIconPackApplied,
+                            descriptionColor = if (customIconPackApplied) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                        ) { CarSettings.setAppColors(it) }
                     }
                     item {
                         SwitchRow(stringResource(R.string.car_nav_mic), stringResource(R.string.car_nav_mic_note), navMic) { CarSettings.setNavMic(it) }
@@ -232,10 +240,11 @@ fun CarSettingsScreen() {
                     if (speakDirections) item {
                         SwitchRow(stringResource(R.string.car_directions_over_music), stringResource(R.string.car_directions_over_music_note), directionsOverMusic) { CarSettings.setDirectionsOverMusic(it) }
                     }
-                    item {
+                    // Turn cues are experimental: they show here only once the phone turned those on.
+                    if (experimental) item {
                         SwitchRow(stringResource(R.string.car_turn_chime), stringResource(R.string.car_turn_chime_note), turnChime) { CarSettings.setTurnChime(it) }
                     }
-                    item {
+                    if (experimental) item {
                         SwitchRow(stringResource(R.string.car_turn_glow), stringResource(R.string.car_turn_glow_note), turnGlow) { CarSettings.setTurnGlow(it) }
                     }
                 }
@@ -415,6 +424,8 @@ private fun SwitchRow(
     description: String?,
     checked: Boolean,
     warning: Boolean = false,
+    enabled: Boolean = true,
+    descriptionColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Surface(
@@ -433,12 +444,13 @@ private fun SwitchRow(
                 if (description != null) Text(
                     description,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (warning) MaterialTheme.colorScheme.error else descriptionColor,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
             Spacer(Modifier.width(12.dp))
-            GsSwitch(checked, onCheckedChange)
+            if (enabled) GsSwitch(checked, onCheckedChange)
+            else Switch(checked = false, onCheckedChange = null, enabled = false)
         }
     }
 }

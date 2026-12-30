@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -55,7 +56,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.seb3thehacker.gearslip.car.AppTheme
@@ -67,6 +70,7 @@ import app.seb3thehacker.gearslip.car.NavBarMode
 import app.seb3thehacker.gearslip.car.NightMode
 import app.seb3thehacker.gearslip.car.Units
 import app.seb3thehacker.gearslip.car.TouchScale
+import app.seb3thehacker.gearslip.car.VideoBitrate
 import app.seb3thehacker.gearslip.car.VideoQuality
 import app.seb3thehacker.gearslip.car.theme.GsThemes
 import androidx.compose.material.icons.filled.Info
@@ -91,9 +95,10 @@ enum class CarGroup(@param:StringRes val title: Int) {
     PERMISSIONS(R.string.perm_section),
     USAGE(R.string.settings_usage_notes),
     ABOUT(R.string.settings_about),
+    DEBUG_INFO(R.string.settings_debug_info),
     ;
 
-    val isApp: Boolean get() = this == PERMISSIONS || this == USAGE || this == ABOUT
+    val isApp: Boolean get() = this == PERMISSIONS || this == USAGE || this == ABOUT || this == DEBUG_INFO
 }
 
 /** The icon beside each group on Home. */
@@ -110,7 +115,7 @@ private val CarGroup.icon: androidx.compose.ui.graphics.vector.ImageVector
         CarGroup.WARNINGS -> androidx.compose.material.icons.Icons.Filled.Warning
         CarGroup.MORE -> HomeIcons.Tune
         CarGroup.PERMISSIONS -> androidx.compose.material.icons.Icons.Filled.Lock
-        CarGroup.USAGE, CarGroup.ABOUT -> androidx.compose.material.icons.Icons.Filled.Info
+        CarGroup.USAGE, CarGroup.ABOUT, CarGroup.DEBUG_INFO -> androidx.compose.material.icons.Icons.Filled.Info
     }
 
 @Composable
@@ -163,6 +168,12 @@ private fun videoQualityChoices() = listOf(
     VideoQuality.LIGHT to stringResource(R.string.choice_video_light),
     VideoQuality.STANDARD to stringResource(R.string.choice_video_standard),
     VideoQuality.HIGH to stringResource(R.string.choice_video_high),
+)
+@Composable
+private fun videoBitrateChoices() = listOf(
+    VideoBitrate.AUTO to stringResource(R.string.choice_bitrate_auto),
+    VideoBitrate.HIGHER to stringResource(R.string.choice_bitrate_higher),
+    VideoBitrate.HIGHEST to stringResource(R.string.choice_bitrate_highest),
 )
 @Composable
 private fun touchChoices() = listOf(
@@ -286,12 +297,14 @@ internal fun HomeCarSettings(onOpen: (CarGroup) -> Unit, modifier: Modifier = Mo
     val experimental by CarSettings.experimentalFeaturesEnabled.collectAsState()
     val browserEngine by app.seb3thehacker.gearslip.browser.BrowserSettings.searchEngine.collectAsState()
     val browserAdBlock by app.seb3thehacker.gearslip.browser.BrowserSettings.adBlock.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Home's status card can turn Gearslip back on, so the Connection summary follows the switch.
+    val gearslipEnabled by androidx.compose.runtime.remember { app.seb3thehacker.gearslip.AppSettings.gearslipEnabledFlow(context) }.collectAsState()
 
     val opens = openChoices()
     val sizes = sizeChoices()
     val themes = themeChoices()
     val navBars = navBarChoices()
-    val context = androidx.compose.ui.platform.LocalContext.current
     fun str(id: Int) = context.getString(id)
     // Read again each time Home shows, so a place saved a moment ago is listed.
     val places = androidx.compose.runtime.remember { app.seb3thehacker.gearslip.car.SavedPlaces.all(context) }
@@ -313,7 +326,7 @@ internal fun HomeCarSettings(onOpen: (CarGroup) -> Unit, modifier: Modifier = Mo
             ),
             str(if (speakDirections) R.string.summary_directions_on else R.string.summary_directions_off),
         )
-        CarGroup.CONNECTION -> connectionSummary(context)
+        CarGroup.CONNECTION -> connectionSummary(context, gearslipEnabled != false)
         CarGroup.PLACES -> places.mapIndexedNotNull { i, place ->
             when {
                 place.address.isBlank() -> null
@@ -330,7 +343,7 @@ internal fun HomeCarSettings(onOpen: (CarGroup) -> Unit, modifier: Modifier = Mo
             browserEngine.label,
             str(if (browserAdBlock) R.string.summary_adblock_on else R.string.summary_adblock_off),
         )
-        CarGroup.PERMISSIONS, CarGroup.USAGE, CarGroup.ABOUT -> emptyList()
+        CarGroup.PERMISSIONS, CarGroup.USAGE, CarGroup.ABOUT, CarGroup.DEBUG_INFO -> emptyList()
         CarGroup.MORE -> listOf(
             str(if (experimental) R.string.summary_experimental_shown else R.string.summary_experimental_hidden),
         )
@@ -360,13 +373,13 @@ internal fun HomeCarSettings(onOpen: (CarGroup) -> Unit, modifier: Modifier = Mo
 }
 
 /** Which link Gearslip tries first, and any that are switched off. */
-private fun connectionSummary(context: android.content.Context): List<String> {
+private fun connectionSummary(context: android.content.Context, gearslipEnabled: Boolean): List<String> {
     val cable = app.seb3thehacker.gearslip.AppSettings.cableEnabled(context)
     val wireless = app.seb3thehacker.gearslip.AppSettings.wirelessAutoConnect(context)
     val cableFirst = app.seb3thehacker.gearslip.AppSettings.connectionOrder(context) ==
         app.seb3thehacker.gearslip.AppSettings.ConnectionOrder.CABLE_FIRST
     return when {
-        !app.seb3thehacker.gearslip.AppSettings.gearslipEnabled(context) -> listOf(context.getString(R.string.summary_gearslip_off))
+        !gearslipEnabled -> listOf(context.getString(R.string.summary_gearslip_off))
         cable && wireless -> listOf(context.getString(if (cableFirst) R.string.summary_cable_first else R.string.summary_wireless_first))
         cable -> listOf(context.getString(R.string.summary_cable_only))
         wireless -> listOf(context.getString(R.string.summary_wireless_only))
@@ -377,7 +390,7 @@ private fun connectionSummary(context: android.content.Context): List<String> {
 /** One group of the car's settings, on a screen of its own. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-internal fun CarGroupScreen(group: CarGroup, onBack: () -> Unit, onOpenRecommendedApps: () -> Unit = {}, onReplayTutorial: () -> Unit = {}) {
+internal fun CarGroupScreen(group: CarGroup, onBack: () -> Unit, onReplayTutorial: () -> Unit = {}) {
     androidx.compose.material3.Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -400,14 +413,6 @@ internal fun CarGroupScreen(group: CarGroup, onBack: () -> Unit, onOpenRecommend
             // The bigger pieces each keep their own card: the car screen's size and the preview's,
             // and the two voice models with their downloads.
             when (group) {
-                CarGroup.APPS -> SettingsCard {
-                    SettingsRow(
-                        stringResource(R.string.recommended_title),
-                        Modifier.clickable(onClick = onOpenRecommendedApps),
-                        icon = androidx.compose.material.icons.Icons.Filled.Star,
-                        trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                    )
-                }
                 CarGroup.SCREEN -> CarScreenSection()
                 CarGroup.CONNECTION -> CertificateSection()
                 CarGroup.PERMISSIONS -> PermissionsSection(titled = false)
@@ -415,9 +420,12 @@ internal fun CarGroupScreen(group: CarGroup, onBack: () -> Unit, onOpenRecommend
                     val context = androidx.compose.ui.platform.LocalContext.current
                     SettingsSection(null, header = usageStatsIntro(context)) { UsageStatsRows() }
                 }
-                CarGroup.ABOUT -> {
-                    AboutSection(onReplayTutorial)
-                    if (app.seb3thehacker.gearslip.BuildConfig.DEBUG) DebugSection()
+                CarGroup.ABOUT -> AboutSection(onReplayTutorial)
+                CarGroup.DEBUG_INFO -> {
+                    DebugInfoSection()
+                    if (app.seb3thehacker.gearslip.BuildConfig.DEV_BUILD) {
+                        DebugSection()
+                    }
                 }
                 CarGroup.SOUND -> {
                     CarAudioSection()
@@ -505,6 +513,7 @@ private fun GroupRows(group: CarGroup) {
     val playerLeft by CarSettings.playerLeft.collectAsState()
     val navMic by CarSettings.navMic.collectAsState()
 val appColors by CarSettings.appColors.collectAsState()
+    val customIconPackApplied by CarSettings.customIconPackApplied.collectAsState()
     val theme by CarSettings.appTheme.collectAsState()
     val uiTheme by CarSettings.uiTheme.collectAsState()
     val darkStyle by CarSettings.darkStyle.collectAsState()
@@ -513,6 +522,7 @@ val appColors by CarSettings.appColors.collectAsState()
     val adaptiveVideo by CarSettings.adaptiveVideoEnabled.collectAsState()
     val clusterVideo by CarSettings.clusterVideoEnabled.collectAsState()
     val videoQuality by CarSettings.videoQuality.collectAsState()
+    val videoBitrate by CarSettings.videoBitrate.collectAsState()
     val touchScale by CarSettings.touchScale.collectAsState()
     val speechServer by CarSettings.speechServer.collectAsState()
     val aiServer by CarSettings.aiServer.collectAsState()
@@ -558,6 +568,8 @@ val appColors by CarSettings.appColors.collectAsState()
             SettingsDivider()
             Choice(stringResource(R.string.car_video_quality), videoQualityChoices(), videoQuality, CarSettings::setVideoQuality, note = stringResource(R.string.car_video_quality_note))
             SettingsDivider()
+            Choice(stringResource(R.string.car_video_bitrate), videoBitrateChoices(), videoBitrate, CarSettings::setVideoBitrate, note = stringResource(R.string.car_video_bitrate_note))
+            SettingsDivider()
             Choice(stringResource(R.string.car_touch_scale), touchChoices(), touchScale, CarSettings::setTouchScale, note = stringResource(R.string.car_touch_scale_note))
             SettingsDivider()
             WallpaperRows()
@@ -565,7 +577,14 @@ val appColors by CarSettings.appColors.collectAsState()
         CarGroup.NAV_BAR -> {
             Choice(stringResource(R.string.car_nav_bar), navBarChoices(), navBar, CarSettings::setNavBarMode)
             SettingsDivider()
-            Toggle(stringResource(R.string.car_app_colors), appColors, CarSettings::setAppColors, note = stringResource(R.string.car_app_colors_note))
+            Toggle(
+                stringResource(R.string.car_app_colors),
+                appColors,
+                CarSettings::setAppColors,
+                note = stringResource(if (customIconPackApplied) R.string.car_app_colors_icon_pack_note else R.string.car_app_colors_note),
+                enabled = !customIconPackApplied,
+                noteColor = if (customIconPackApplied) androidx.compose.ui.graphics.Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             SettingsDivider()
             Toggle(stringResource(R.string.car_nav_mic), navMic, CarSettings::setNavMic, note = stringResource(R.string.car_nav_mic_note))
             SettingsDivider()
@@ -592,10 +611,6 @@ val appColors by CarSettings.appColors.collectAsState()
                 )
             }
             SettingsDivider()
-            Toggle(stringResource(R.string.car_turn_chime), turnChime, CarSettings::setTurnChime, note = stringResource(R.string.car_turn_chime_note))
-            SettingsDivider()
-            Toggle(stringResource(R.string.car_turn_glow), turnGlow, CarSettings::setTurnGlow, note = stringResource(R.string.car_turn_glow_note))
-            SettingsDivider()
             Toggle(
                 stringResource(R.string.car_phone_speech),
                 systemSpeech,
@@ -609,8 +624,25 @@ val appColors by CarSettings.appColors.collectAsState()
             SettingsDivider()
             Toggle(stringResource(R.string.car_app_commands), appCommands, CarSettings::setAppCommands, note = stringResource(R.string.car_app_commands_note))
         }
-        CarGroup.PERMISSIONS, CarGroup.USAGE, CarGroup.ABOUT -> Unit
-        CarGroup.CONNECTION -> ConnectionRows()
+        CarGroup.PERMISSIONS, CarGroup.USAGE, CarGroup.ABOUT, CarGroup.DEBUG_INFO -> Unit
+        CarGroup.CONNECTION -> {
+            // CarPlay or Android Auto, as chosen in setup.
+            androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(stringResource(R.string.setup_car_system), style = MaterialTheme.typography.titleMedium)
+                androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
+                CarSystemSwitch()
+                CarSystemHint()
+            }
+            SettingsDivider()
+            ConnectionRows()
+            SettingsDivider()
+            Toggle(
+                stringResource(R.string.car_adaptive_video),
+                adaptiveVideo,
+                CarSettings::setAdaptiveVideoEnabled,
+                note = stringResource(R.string.car_adaptive_video_note),
+            )
+        }
         CarGroup.PLACES -> Unit
         CarGroup.WARNINGS -> {
             if (!pipeAudio) {
@@ -638,21 +670,11 @@ val appColors by CarSettings.appColors.collectAsState()
                     note = stringResource(R.string.car_vehicle_data_note),
                 )
                 SettingsDivider()
-                Toggle(
-                    stringResource(R.string.car_adaptive_video),
-                    adaptiveVideo,
-                    CarSettings::setAdaptiveVideoEnabled,
-                    note = stringResource(R.string.car_adaptive_video_note),
-                )
-            } else if (adaptiveVideo) {
-                // Turned on from the intro without the experimental switch: still there to turn off.
+                Toggle(stringResource(R.string.car_turn_chime), turnChime, CarSettings::setTurnChime, note = stringResource(R.string.car_turn_chime_note))
                 SettingsDivider()
-                Toggle(
-                    stringResource(R.string.car_adaptive_video),
-                    adaptiveVideo,
-                    CarSettings::setAdaptiveVideoEnabled,
-                    note = stringResource(R.string.car_adaptive_video_note),
-                )
+                Toggle(stringResource(R.string.car_turn_glow), turnGlow, CarSettings::setTurnGlow, note = stringResource(R.string.car_turn_glow_note))
+                SettingsDivider()
+                PassengerUnlockToggle()
             }
         }
     }
@@ -664,6 +686,15 @@ private fun AppRows() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val apps by LauncherCache.state.collectAsState()
     val hidden by CarSettings.hiddenApps.collectAsState()
+    val showAllPhoneApps by CarSettings.showAllPhoneApps.collectAsState()
+    val useCustomIconPack by CarSettings.useCustomIconPack.collectAsState()
+    SettingsRow(
+        stringResource(R.string.car_show_all_phone_apps),
+        Modifier.toggleable(showAllPhoneApps, role = Role.Switch) { CarSettings.setShowAllPhoneApps(it) },
+        subtitle = stringResource(R.string.car_show_all_phone_apps_note),
+        trailing = { Switch(checked = showAllPhoneApps, onCheckedChange = null) },
+    )
+    SettingsDivider()
     // Its own scan, so an app installed since the last drive is here to choose.
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { LauncherCache.load(context, force = true) } }
     val rows = apps.orEmpty().mapNotNull { entry -> entry.componentId?.let { it to entry } }
@@ -717,6 +748,21 @@ private fun AppRows() {
             icon = androidx.compose.material.icons.Icons.Filled.Add,
         )
     }
+    SettingsDivider()
+    SettingsRow(
+        stringResource(R.string.car_use_custom_icon_pack),
+        Modifier.toggleable(useCustomIconPack, role = Role.Switch) {
+            CarSettings.setUseCustomIconPack(it)
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    app.seb3thehacker.gearslip.mirror.PhoneApps.warm(context)
+                    LauncherCache.load(context, force = true)
+                }
+            }
+        },
+        subtitle = stringResource(R.string.car_use_custom_icon_pack_note),
+        trailing = { Switch(checked = useCustomIconPack, onCheckedChange = null) },
+    )
     if (adding) {
         AddCarAppDialog(
             listed = rows.mapNotNull { (_, e) -> e.media?.component?.packageName ?: e.messaging?.packageName ?: e.template?.component?.packageName }.toSet(),
@@ -728,6 +774,10 @@ private fun AppRows() {
         }
     }
 }
+
+/** The names that more than one app in [labels] goes by, in lower case, so the picker can tell them apart. */
+internal fun repeatedLabels(labels: List<String>): Set<String> =
+    labels.groupingBy { it.lowercase() }.eachCount().filterValues { it > 1 }.keys
 
 /**
  * Picks an installed app the car doesn't list, then whether it's music or messages (issue #84).
@@ -766,6 +816,7 @@ private fun AddCarAppDialog(
                 if (list == null) {
                     Text(stringResource(R.string.car_apps_finding))
                 } else {
+                    val repeated = remember(list) { repeatedLabels(list.map { it.second }) }
                     androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 420.dp)) {
                         items(list.size) { i ->
                             val (pkg, label, icon) = list[i]
@@ -775,7 +826,13 @@ private fun AddCarAppDialog(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 icon?.let { Image(it, contentDescription = null, Modifier.size(36.dp)) }
-                                Text(label, style = MaterialTheme.typography.bodyLarge)
+                                Column {
+                                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                                    // Several apps can share a name, such as a phone's three cameras.
+                                    if (label.lowercase() in repeated) {
+                                        Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
                             }
                         }
                     }
@@ -821,7 +878,16 @@ private fun <T> Choice(title: String, choices: List<Pair<T, String>>, selected: 
         trailing = {
             // The menu hangs from the value it changes, at the row's end.
             Box {
-                Text(choices.label(selected), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                // A long value wraps within part of the row, so the title and its note keep room.
+                Text(
+                    choices.label(selected), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.layout { measurable, constraints ->
+                        val max = if (constraints.hasBoundedWidth) (constraints.maxWidth * 0.4f).toInt() else constraints.maxWidth
+                        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = max))
+                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                    },
+                )
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
                     choices.forEach { (value, label) ->
                         DropdownMenuItem(
@@ -839,12 +905,13 @@ private fun <T> Choice(title: String, choices: List<Pair<T, String>>, selected: 
 }
 
 @Composable
-private fun Toggle(title: String, on: Boolean, onChange: (Boolean) -> Unit, note: String? = null) {
+private fun Toggle(title: String, on: Boolean, onChange: (Boolean) -> Unit, note: String? = null, enabled: Boolean = true, noteColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     SettingsRow(
         title,
-        Modifier.clickable { onChange(!on) },
+        Modifier.toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         subtitle = note,
-        trailing = { Switch(checked = on, onCheckedChange = null) },
+        subtitleColor = noteColor,
+        trailing = { Switch(checked = on, onCheckedChange = null, enabled = enabled) },
     )
 }
 
@@ -892,7 +959,7 @@ internal fun CarAudioSection() {
         footer = stringResource(
             when (route) {
                 CarSettings.AudioRoute.BLUETOOTH -> R.string.car_audio_bt_footer
-                CarSettings.AudioRoute.GEARSLIP -> R.string.car_audio_usb_footer
+                CarSettings.AudioRoute.GEARSLIP -> R.string.car_audio_bt_footer
                 CarSettings.AudioRoute.SHIZUKU -> R.string.car_audio_bt_footer
             },
         ),
@@ -911,8 +978,14 @@ internal fun CarAudioSection() {
                 trailing = { androidx.compose.material3.RadioButton(selected = chosen, onClick = null) },
             )
         }
+        // Through Gearslip: the two commands that end the prompt, right under it.
+        if (route == CarSettings.AudioRoute.GEARSLIP) {
+            UsbAudioGrants(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+        }
         // Shizuku chosen: what it still needs, right under it.
         if (route == CarSettings.AudioRoute.SHIZUKU) {
+            val only by CarSettings.shizukuOnly.collectAsState()
+            Toggle(stringResource(R.string.audio_shizuku_only), only, CarSettings::setShizukuOnly, note = stringResource(R.string.audio_shizuku_only_note))
             if (shizuku == app.seb3thehacker.gearslip.shizuku.ShizukuSetup.State.MISSING) {
                 Text(
                     stringResource(R.string.audio_shizuku_missing),
@@ -939,7 +1012,7 @@ private fun WallpaperRows() {
         listOf(
             app.seb3thehacker.gearslip.car.CarWallpaper.Mode.OFF to stringResource(R.string.choice_wallpaper_off),
             app.seb3thehacker.gearslip.car.CarWallpaper.Mode.PHOTO to stringResource(R.string.choice_wallpaper_photo),
-        ) + if (app.seb3thehacker.gearslip.BuildConfig.DEBUG) {
+        ) + if (app.seb3thehacker.gearslip.BuildConfig.DEV_BUILD) {
             // The live weather isn't finished, so only debug builds offer it for now. The demo
             // isn't translated: it's for checking every scene.
             listOf(
@@ -950,7 +1023,7 @@ private fun WallpaperRows() {
         mode,
         { app.seb3thehacker.gearslip.car.CarWallpaper.setMode(context, it) },
         // The note describes the live weather, which release builds don't offer yet.
-        note = if (app.seb3thehacker.gearslip.BuildConfig.DEBUG) stringResource(R.string.car_wallpaper_note) else null,
+        note = if (app.seb3thehacker.gearslip.BuildConfig.DEV_BUILD) stringResource(R.string.car_wallpaper_note) else null,
     )
     if (mode == app.seb3thehacker.gearslip.car.CarWallpaper.Mode.PHOTO) {
         SettingsDivider()
@@ -1000,3 +1073,31 @@ private fun WallpaperPhotoRow(dark: Boolean, single: Boolean) {
         } else null,
     )
 }
+
+/** Passenger unlock, which asks the driver to accept a warning before it turns on. */
+@Composable
+private fun PassengerUnlockToggle() {
+    val on by CarSettings.passengerUnlock.collectAsState()
+    var warning by remember { mutableStateOf(false) }
+    Toggle(
+        stringResource(R.string.car_passenger_unlock),
+        on,
+        { want -> if (want) warning = true else CarSettings.setPassengerUnlock(false) },
+        note = stringResource(R.string.car_passenger_unlock_note),
+    )
+    if (warning) {
+        AlertDialog(
+            onDismissRequest = { warning = false },
+            title = { Text(stringResource(R.string.passenger_unlock_warning_title)) },
+            text = { Text(stringResource(R.string.passenger_unlock_warning_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    CarSettings.setPassengerUnlock(true)
+                    warning = false
+                }) { Text(stringResource(R.string.passenger_unlock_warning_confirm)) }
+            },
+            dismissButton = { TextButton(onClick = { warning = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
